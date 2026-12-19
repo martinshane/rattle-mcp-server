@@ -1,0 +1,203 @@
+// SPDX-License-Identifier: Apache-2.0
+//
+// Admission of the fixed-width decoded UTC timestamp profile.
+
+ghost { use Rattle.project.specs.Calendar as twin };
+
+#[total]
+pub(crate) fn valid(text: &[u8]) -> bool
+    ensures { result ≡ twin.utc text.now }
+{
+    if text.len() != 20 {
+        return false;
+    }
+    if !marks(text) {
+        return false;
+    }
+    if !date_part(text) {
+        return false;
+    }
+    time_part(text)
+}
+
+#[total]
+fn marks(text: &[u8]) -> bool
+    requires { length text.now ≡ 20 }
+    ensures { result ≡ twin.marks text.now }
+{
+    if text[4] != b'-' {
+        return false;
+    }
+    if text[7] != b'-' {
+        return false;
+    }
+    if text[10] != b'T' {
+        return false;
+    }
+    if text[13] != b':' {
+        return false;
+    }
+    if text[16] != b':' {
+        return false;
+    }
+    text[19] == b'Z'
+}
+
+/// Two ASCII digits give a value in 0..99.
+#[total]
+fn two(a: u8, b: u8) -> Option<u8>
+    ensures { result ≡ twin.two a b }
+{
+    if a < b'0' {
+        return None;
+    }
+    if a > b'9' {
+        return None;
+    }
+    if b < b'0' {
+        return None;
+    }
+    if b > b'9' {
+        return None;
+    }
+    Some((a - b'0') * 10 + (b - b'0'))
+}
+
+#[total]
+fn leap(year: u32) -> bool
+    ensures { result ≡ twin.leap year }
+{
+    if year % 4 != 0 {
+        return false;
+    }
+    if year % 100 != 0 {
+        return true;
+    }
+    year % 400 == 0
+}
+
+/// The caller separately validates the month number.
+#[total]
+fn last_day(year: u32, month: u8) -> u8
+    ensures { result ≡ twin.last_day year month }
+{
+    if month == 2 {
+        if leap(year) {
+            return 29;
+        }
+        return 28;
+    }
+    if month == 4 {
+        return 30;
+    }
+    if month == 6 {
+        return 30;
+    }
+    if month == 9 {
+        return 30;
+    }
+    if month == 11 {
+        return 30;
+    }
+    31
+}
+
+#[total]
+fn civil(year: u32, month: u8, day: u8) -> bool
+    ensures { result ≡ twin.civil year month day }
+{
+    if year == 0 {
+        return false;
+    }
+    if year > 9999 {
+        return false;
+    }
+    if month == 0 {
+        return false;
+    }
+    if month > 12 {
+        return false;
+    }
+    if day == 0 {
+        return false;
+    }
+    day <= last_day(year, month)
+}
+
+#[total]
+fn date(
+    high: Option<u8>,
+    low: Option<u8>,
+    month: Option<u8>,
+    day: Option<u8>,
+) -> bool
+    ensures { result ≡ twin.date high low month day }
+{
+    let Some(century) = high else {
+        return false;
+    };
+    let Some(remainder) = low else {
+        return false;
+    };
+    let Some(m) = month else {
+        return false;
+    };
+    let Some(d) = day else {
+        return false;
+    };
+
+    let year = (century as u32) * 100 + (remainder as u32);
+    civil(year, m, d)
+}
+
+#[total]
+fn clock(
+    hour: Option<u8>,
+    minute: Option<u8>,
+    second: Option<u8>,
+) -> bool
+    ensures { result ≡ twin.clock hour minute second }
+{
+    let Some(h) = hour else {
+        return false;
+    };
+    let Some(m) = minute else {
+        return false;
+    };
+    let Some(s) = second else {
+        return false;
+    };
+
+    if h >= 24 {
+        return false;
+    }
+    if m >= 60 {
+        return false;
+    }
+    s < 60
+}
+
+#[total]
+fn date_part(text: &[u8]) -> bool
+    requires { length text.now ≡ 20 }
+    ensures { result ≡ twin.date_part text.now }
+{
+    date(
+        two(text[0], text[1]),
+        two(text[2], text[3]),
+        two(text[5], text[6]),
+        two(text[8], text[9]),
+    )
+}
+
+#[total]
+fn time_part(text: &[u8]) -> bool
+    requires { length text.now ≡ 20 }
+    ensures { result ≡ twin.time_part text.now }
+{
+    clock(
+        two(text[11], text[12]),
+        two(text[14], text[15]),
+        two(text[17], text[18]),
+    )
+}

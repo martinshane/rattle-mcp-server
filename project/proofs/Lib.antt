@@ -11,6 +11,7 @@ mod Guarantee
 mod Profile
 mod Witnesses
 mod Orders
+mod Times
 
 from Prim.Native.Nat use ℕ, ◌<◌, ◌≤◌
 from Rattle.coilson.specs.Equal use texts_same
@@ -34,6 +35,8 @@ from std.Option use Option, none, some
 from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
 
 pub ruleset default_tactic = (auto)
+
+pub ruleset calendar-default_tactic = (with_elements)
 
 -- ---- Exact byte equality and framed dispatch
 

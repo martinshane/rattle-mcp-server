@@ -8,6 +8,8 @@ from mutations import attempt
 TARGET = "//project:project"
 SRC = "project/src/main.rt"
 SPEC = "project/specs/Lib.antt"
+CAL = "project/src/calendar.rt"
+RULES = "project/specs/Calendar.antt"
 TITLE = (SRC, "state(status),", "state(title),")
 FAULTS = {
     "P1": (
@@ -95,7 +97,7 @@ FAULTS = {
         [(SRC, "visit(key, &items[3], e)", "visit(key, &items[4], e)")],
         (
             "error:",
-            "--> project/proofs/Lib.antt:69:5",  # lookup-returns
+            "--> project/proofs/Lib.antt:72:5",  # lookup-returns
             "lookup-ensures-as-written",
             "known.args.key known.args.items known.visit-a.result.1",
             "lookup known.args.key.now known.args.items.now",
@@ -149,6 +151,46 @@ FAULTS = {
             "--> project/proofs/Orders.antt:443:8",  # reordered-packet
             "expected type `tree false (as_object reordered-pairs) ≡ some (99 ∷ 48 ∷ 48 ∷ [])`",
         ),
+    ),
+    "P11": (
+        [(CAL, "two(text[5], text[6]),", "two(text[6], text[5]),")],
+        (
+            "error: `calendar-date_part` has goals",
+            "project/src/calendar.rt:",
+            "goal returns,",
+            "twin.date_part",
+        ),
+    ),
+    "P12": (
+        [
+            (CAL, "year % 400 == 0", "year % 100 == 0"),
+            (RULES, "eqb (year % 400) 0", "eqb (year % 100) 0"),
+        ],
+        (
+            "error:",
+            "project/proofs/Times.antt:",
+            "common-1900 = refl",
+            "common-parse refl (sample-moves common-text)",
+        ),
+    ),
+    "P13": (
+        [
+            (CAL, "year % 400 == 0", "year % 800 == 0"),
+            (RULES, "eqb (year % 400) 0", "eqb (year % 800) 0"),
+        ],
+        (
+            "error:",
+            "project/proofs/Times.antt:",
+            "leap-2000 = refl",
+            "omega, leap-parse, leap-fine, refl",
+        ),
+    ),
+    "P14": (
+        [
+            (CAL, "    s < 60", "    s < 61"),
+            (RULES, "ltb second 60", "ltb second 61"),
+        ],
+        ("error:", "project/proofs/Times.antt:", "no-leap-second = refl"),
     ),
 }
 

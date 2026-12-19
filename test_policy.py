@@ -23,6 +23,14 @@ class Policy(unittest.TestCase):
         self.assertEqual(normalize(record(merged=False, merged_at=None), 8), b"c00")
         self.assertEqual(normalize(record(state="open", merged=False, merged_at=None), 8), b"o00")
 
+    def test_midnight_never_rolls_to_the_following_day(self):
+        from policy import normalize
+
+        for value in ("2026-12-19T24:00:00Z", "9999-12-31T24:00:00Z"):
+            with self.subTest(time=value), self.assertRaises(ValueError):
+                normalize(record(merged_at=value), 8)
+        self.assertEqual(normalize(record(merged_at="2026-12-20T00:00:00Z"), 8), b"c11")
+
     def test_document_validation(self):
         from policy import normalize
 

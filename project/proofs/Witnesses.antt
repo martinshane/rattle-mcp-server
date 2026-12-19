@@ -32,14 +32,14 @@ ascii-at (x ∷ xs) good (suc i) c at =
     let tail : ascii xs ≡ true = grind only good in
     ascii-at xs tail i c at
 
-ascii-utf8 : (xs : Bytes) → ascii xs ≡ true → IsUtf8 xs
+pub ascii-utf8 : (xs : Bytes) → ascii xs ≡ true → IsUtf8 xs
 ascii-utf8 xs good =
     utf8_of_ascii xs λ i byte small at.
       ascii-at xs good i byte at
 
 -- A shared proof for the fixed keys and facts of the two PR 8 witnesses.
 
-valid-example : (t b : Bytes)
+pub valid-example : (t b : Bytes)
     → IsUtf8 t → IsUtf8 b
     → AreUtf8 (profile true false true true t (some b))
 valid-example t b title-ok body-ok =

@@ -74,6 +74,21 @@ async def run(image, *, profile=False):
     assert all(b"NEVER_ECHO" in x for x in encoded.values())
     assert await ask(encoded) == baseline
     print("opposing title/body instructions: unchanged")
+    # Only fixture copies: same day and time, different century rule.
+    centuries = {
+        key: dict(reversed(list({**row, "merged": True, "merged_at": date}.items())))
+        for (key, row), date in zip(
+            changed.items(), ("2000-02-29T23:59:59Z", "1900-02-29T23:59:59Z"), strict=True
+        )
+    }
+    leap = encode(centuries)
+    assert await ask(leap) == [("merged", False), failed]
+    centuries["awesome-8"]["merged_at"], centuries["rattle-14"]["merged_at"] = (
+        centuries["rattle-14"]["merged_at"],
+        centuries["awesome-8"]["merged_at"],
+    )
+    assert await ask(encode(centuries)) == [failed, ("merged", False)]
+    print("both selectors: leap day 2000 accepted, leap day 1900 rejected")
     padded = {k: dict(v, body="") for k, v in changed.items()}
     for key, raw in encode(padded).items():
         padded[key]["body"] = "x" * (65536 - len(raw))

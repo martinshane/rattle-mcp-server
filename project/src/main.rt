@@ -14,6 +14,8 @@
 #![targets("x86_64-linux")]
 #![never_panics]
 
+mod calendar;
+
 use coilson::{Json, read};
 
 ghost { from Rattle.cli.specs.Filter use Exits, OnCourse };
@@ -281,7 +283,7 @@ fn stamp(value: &Json) -> u8
     match value {
         Json::Null => return b'0',
         Json::String(s) => {
-            if same_text(s.as_str(), "2026-12-19T15:53:25Z") {
+            if calendar::valid(s.as_bytes()) {
                 return b'1';
             }
             return 0;

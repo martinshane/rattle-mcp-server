@@ -1,0 +1,97 @@
+-- SPDX-License-Identifier: Apache-2.0
+--
+-- Proleptic Gregorian calendar and exact decoded ASCII UTC syntax.
+-- All positions are zero-based byte positions.
+
+from Prim.Native.Nat use ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌
+from native.Bool use eqb, leb, ltb
+from native.List use get_or, length
+from std.Bool use Bool, cond, false, not, true, ◌&&◌, ◌||◌
+from std.List use List
+from std.Option use Option, none, some
+
+-- ---- Decimal spelling
+
+abbrev pub digit : ℕ → Bool
+digit c = leb 48 c && leb c 57
+
+abbrev pub two : ℕ → ℕ → Option ℕ
+two a b =
+    cond (digit a && digit b)
+      (some ((a - 48) * 10 + (b - 48)))
+      none
+
+-- ---- Gregorian date
+
+abbrev pub leap : ℕ → Bool
+leap year =
+    eqb (year % 4) 0
+    && (not (eqb (year % 100) 0) || eqb (year % 400) 0)
+
+-- Used only for months 1 through 12 by civil.
+
+abbrev pub last_day : ℕ → ℕ → ℕ
+last_day year month =
+    cond (eqb month 2)
+      (cond (leap year) 29 28)
+      (cond (eqb month 4 || eqb month 6
+             || eqb month 9 || eqb month 11)
+        30 31)
+
+abbrev pub civil : ℕ → ℕ → ℕ → Bool
+civil year month day =
+    leb 1 year && leb year 9999
+    && leb 1 month && leb month 12
+    && leb 1 day && leb day (last_day year month)
+
+abbrev pub date :
+    Option ℕ → Option ℕ → Option ℕ → Option ℕ → Bool
+date none _ _ _ = false
+date (some _) none _ _ = false
+date (some _) (some _) none _ = false
+date (some _) (some _) (some _) none = false
+date (some high) (some low) (some month) (some day) =
+    civil (high * 100 + low) month day
+
+-- ---- UTC clock, excluding leap seconds
+
+abbrev pub clock :
+    Option ℕ → Option ℕ → Option ℕ → Bool
+clock none _ _ = false
+clock (some _) none _ = false
+clock (some _) (some _) none = false
+clock (some hour) (some minute) (some second) =
+    ltb hour 24 && ltb minute 60 && ltb second 60
+
+-- ---- YYYY-MM-DDTHH:MM:SSZ
+
+abbrev pub marks : List ℕ → Bool
+marks xs =
+    eqb (get_or xs 4 0) 45
+    && eqb (get_or xs 7 0) 45
+    && eqb (get_or xs 10 0) 84
+    && eqb (get_or xs 13 0) 58
+    && eqb (get_or xs 16 0) 58
+    && eqb (get_or xs 19 0) 90
+
+abbrev pub date_part : List ℕ → Bool
+date_part xs =
+    date
+      (two (get_or xs 0 0) (get_or xs 1 0))
+      (two (get_or xs 2 0) (get_or xs 3 0))
+      (two (get_or xs 5 0) (get_or xs 6 0))
+      (two (get_or xs 8 0) (get_or xs 9 0))
+
+abbrev pub time_part : List ℕ → Bool
+time_part xs =
+    clock
+      (two (get_or xs 11 0) (get_or xs 12 0))
+      (two (get_or xs 14 0) (get_or xs 15 0))
+      (two (get_or xs 17 0) (get_or xs 18 0))
+
+abbrev pub utc : List ℕ → Bool
+utc xs =
+    eqb (length xs) 20
+    && marks xs
+    && date_part xs
+    && time_part xs

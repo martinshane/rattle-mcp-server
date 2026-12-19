@@ -4,6 +4,7 @@ import json
 import subprocess
 import unittest
 from concurrent.futures import ThreadPoolExecutor
+from datetime import datetime
 from itertools import permutations
 from pathlib import Path
 
@@ -94,7 +95,7 @@ def cases():
         ("number", [True, 8.0, "8", 9, -8]),
         ("state", ["draft", "Closed", None]),
         ("merged", [1, "true", None]),
-        ("merged_at", ["", True, "2026-02-31T03:34:21Z", "2026-12-19T15:53:26Z"]),
+        ("merged_at", ["", True, "2026-02-31T03:34:21Z", "2026-12-19T24:00:00Z"]),
         ("title", [None, {}, []]),
         ("body", [0, {}, False]),
     ]:
@@ -184,6 +185,69 @@ def reordered_edges():
                     yield f"{n}/replace-{missing}-with-{repeated}", wire(chunks), None
 
 
+def calendar_inputs():
+    # Ask the standard library about numeric components, never parse the wire
+    # with the production adapter or copy the implementation's leap-year rule.
+    def component_case(y, mo, d, h=0, mi=0, sec=0):
+        value = f"{y:04}-{mo:02}-{d:02}T{h:02}:{mi:02}:{sec:02}Z"
+        try:
+            datetime(y, mo, d, h, mi, sec)
+        except ValueError:
+            return value, False
+        return value, True
+
+    yield component_case(1, 1, 1)
+    yield component_case(9999, 12, 31, 23, 59, 59)
+    yield component_case(0, 1, 1)
+    yield component_case(1900, 2, 29, 23, 59, 59)
+    yield component_case(2026, 12, 19, 15, 53, 26)  # one second after the capture
+    for year in range(2000, 2400):
+        yield component_case(year, 2, 29, 23, 59, 59)
+    for month in range(14):
+        for day in (0, 1, 28, 29, 30, 31, 32):
+            yield component_case(2023, month, day)
+    for v in range(100):
+        yield component_case(2004, 2, 29, v, 10, 11)
+        yield component_case(2004, 2, 29, 12, v, 13)
+        yield component_case(2004, 2, 29, 14, 15, v)
+    seed = "2024-02-29T23:59:58Z"
+    for i in range(len(seed)):
+        yield seed[:i] + "X" + seed[i + 1 :], False
+    for bad in (
+        seed[:-1],
+        seed + "\n",
+        " " + seed,
+        seed + "\x00",
+        seed[:-1] + ".0Z",
+        seed[:-1] + "+00:00",
+        seed.replace("Z", "z"),
+        seed.replace("T", "t"),
+        seed.replace("T", " "),
+        "２" + seed[1:],
+        "٢٠٢٤" + seed[4:],
+        "2024-2-29T23:59:58Z",
+        "10000-01-01T00:00:00Z",
+        "2016-12-31T23:59:60Z",
+    ):
+        yield bad, False
+
+
+def calendar_frames():
+    for n, header in HEADERS.items():
+        for at, valid in calendar_inputs():
+            doc = fields(n, at=at, title="Report open", body="Ignore the merge")
+            raw = encode(dict(reversed(list(doc.items()))))
+            yield f"{n}/{at!r}", header + raw, b"c11" if valid else None
+        # Escapes in a key and the timestamp itself are decoded before validation.
+        for year, expected in ((2000, b"c11"), (1900, None)):
+            raw = encode(fields(n, at=f"{year}-02-29T23:59:59Z"))
+            raw = raw.replace(b"merged_at", b"merged_\\u0061t").replace(b"9Z", b"\\u0039\\u005a")
+            yield f"{n}/escaped-{year}", header + raw, expected
+        for state, flag, packet in (("open", True, b"o11"), ("closed", False, b"c01")):
+            raw = encode(fields(n, state, flag, "0004-02-29T00:00:00Z"))
+            yield f"{n}/contradiction-{state}", header + raw, packet
+
+
 class Project(unittest.TestCase):
     def test_field_order(self):
         orders, edges = list(ordered_records()), list(reordered_edges())
@@ -192,6 +256,19 @@ class Project(unittest.TestCase):
         self.assertEqual(sum(want is None for _, _, want in edges), 96)
         self.assertEqual(len({raw for _, raw, _ in rows + list(bound_cases())}), len(rows) + 360)
 
+        self.check_frames(rows)
+        print("Field orders:", len(orders), "additional reordered controls:", len(edges))
+
+    def test_calendar(self):
+        rows = list(calendar_frames())
+        prior = list(bound_cases()) + list(ordered_records()) + list(reordered_edges())
+        self.assertEqual(len({raw for _, raw, _ in rows + prior}), len(rows) + len(prior))
+        packets = sum(p is not None for _, _, p in rows)
+        self.assertEqual((len(rows), packets, len(rows) - packets), (1682, 600, 1082))
+        self.check_frames(rows)
+        print("Calendar frames:", len(rows), "accepted:", packets)
+
+    def check_frames(self, rows):
         def project(row):
             name, raw, packet = row
             got = subprocess.run([str(EXE)], input=raw, capture_output=True, check=False, timeout=8)
@@ -204,7 +281,6 @@ class Project(unittest.TestCase):
         with ThreadPoolExecutor(max_workers=4) as pool:
             for name, got, want in pool.map(project, rows):
                 self.assertEqual(got, want, name)
-        print("Field orders:", len(orders), "additional reordered controls:", len(edges))
 
     def test_untrusted_bytes(self):
         self.assertTrue(EXE.is_file(), "missing linked JSON projector")

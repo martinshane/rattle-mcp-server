@@ -3,7 +3,10 @@
 -- Offline framed projection over Coilson's public tree model.
 -- The parser and UTF-8 predicates are imported unchanged.
 
+pub mod Calendar
+
 from Prim.Native.Nat use ℕ, ◌≤◌
+from Rattle.project.specs.Calendar use utc
 from Rattle.coilson.specs.Equal use texts_same
 from Rattle.coilson.specs.Read use AreUtf8, read
 from Rattle.coilson.types use
@@ -109,8 +112,7 @@ merged _ = 0
 
 abbrev pub stamp : Json → ℕ
 stamp Null = 48
-stamp (Str s) =
-    cond (same_text s (bytes "2026-12-19T15:53:25Z")) 49 0
+stamp (Str s) = cond (utc s) 49 0
 stamp _ = 0
 
 abbrev pub free : Json → Bool → Bool
@@ -241,19 +243,31 @@ date_value true = Str (bytes "2026-12-19T15:53:25Z")
 -- A reference list of the six required decoded members.
 -- Permutations of this list describe all supported orders.
 
-abbrev pub canonical :
-    Bool → Bool → Bool → Bool → Bytes → Option Bytes → List Pair
-canonical eight opened flag dated title body =
+abbrev pub Admits : Bool → Json → Type 0
+Admits false moment = moment ≡ Null
+Admits true moment =
+    (text : Bytes) × (moment ≡ Str text) × (utc text ≡ true)
+
+abbrev pub with_stamp :
+    Bool → Bool → Bool → Json → Bytes → Option Bytes → List Pair
+with_stamp eight opened flag moment title body =
     [
       (bytes "number", Num (record {
          text = cond eight (bytes "8") (bytes "14")
       })),
       (bytes "state", Str (cond opened (bytes "open") (bytes "closed"))),
       (bytes "merged", Truth flag),
-      (bytes "merged_at", date_value dated),
+      (bytes "merged_at", moment),
       (bytes "title", Str title),
       (bytes "body", body_value body)
     ]
+
+-- Preserve the original representatives and their literal witnesses.
+
+abbrev pub canonical :
+    Bool → Bool → Bool → Bool → Bytes → Option Bytes → List Pair
+canonical eight opened flag dated title body =
+    with_stamp eight opened flag (date_value dated) title body
 
 abbrev pub profile :
     Bool → Bool → Bool → Bool → Bytes → Option Bytes → Json

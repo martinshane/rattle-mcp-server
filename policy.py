@@ -62,6 +62,9 @@ def project(pr, number: int) -> bytes:
             r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z", at
         ):
             raise ValueError("time")
+        # Never normalize 24:00:00 to a different date, even if the parser can.
+        if at[11:13] >= "24":
+            raise ValueError("time")
         dt.datetime.fromisoformat(at)
     state = b"c" if pr["state"] == "closed" else b"o"
     return state + (b"1" if pr["merged"] else b"0") + (b"0" if at is None else b"1")
