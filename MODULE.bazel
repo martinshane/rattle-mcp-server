@@ -1,0 +1,4 @@
+# SPDX-License-Identifier: Apache-2.0
+module(name = "rattle_mcp")
+bazel_dep(name = "rattle")
+local_path_override(module_name = "rattle", path = "../rattle/rattle")

@@ -1,0 +1,7 @@
+.venv/
+__pycache__/
+.bazelrc.local
+bazel-*
+.local/
+.collab/
+HANDOFF.md

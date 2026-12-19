@@ -1,0 +1,60 @@
+// Copyright 2026 Anthropic PBC
+// SPDX-License-Identifier: Apache-2.0
+//
+// Adapted from Rattle's examples/zlib/decompress and the
+// local check CLI proof pattern.
+// Modified for fixed-length binary PR classification.
+
+//! Read exactly three bytes followed by EOF.
+//! Success writes one binary classification byte.
+//! Invalid input exits with 2 and writes nothing.
+//! An I/O failure exits with 1.
+//! The upstream input reader buffers stdin until EOF.
+
+#![targets("x86_64-linux")]
+#![never_panics]
+
+use kernel::classify;
+
+ghost { from Rattle.cli.specs.Filter use Exits, OnCourse };
+ghost { from Rattle.std.specs.System.Io use Own, all_calls };
+
+fn main() -> u8
+    always io {
+        Own (OnCourse λ input output. specs.response input ≡ Some output) io.log
+    }
+    ensures io {
+        Exits
+          (λ input output. elim (specs.response input) [
+            | Some expected ↦ (result ≡ 0) × (output ≡ expected)
+            | None ↦ (result ≡ 2) × (output ≡ [])
+          ])
+          (all_calls io.log)
+          result
+    }
+{
+    let Some(input) = cli::read_input() else {
+        return cli::CALL_FAILED
+    };
+    let Some(output) = answer(&input) else {
+        return cli::INVALID
+    };
+    cli::write_output(output.as_slice())
+}
+
+/// All three-byte frames reach the classification kernel.
+#[total]
+fn answer(input: &[u8]) -> Option<[u8; 1]>
+    ensures { result ≡ specs.response input.now }
+{
+    if input.len() != 3 {
+        return None;
+    }
+
+    let tag = classify(input);
+    if tag == 0 {
+        return None;
+    }
+
+    Some([tag])
+}

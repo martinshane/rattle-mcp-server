@@ -1,0 +1,116 @@
+// Copyright 2026 Anthropic PBC
+// SPDX-License-Identifier: Apache-2.0
+//
+// The guarded byte lookup is adapted from Rattle's
+// library/std/tests/porting/elements.
+
+//! Offline PR classification.
+//! 0 invalid, 1 open, 2 closed_unmerged, 3 merged.
+
+#![targets("x86_64-linux")]
+
+ghost { from native.List use get_or };
+
+/// Missing bytes become binary zero, outside the accepted alphabet.
+#[total]
+fn byte_at(input: &[u8], index: usize) -> u8
+    ensures { result ≡ get_or input.now index 0 }
+{
+    if index < input.len() {
+        input[index]
+    } else {
+        0
+    }
+}
+
+#[total]
+fn decide(state: u8, merged: u8, stamp: u8) -> u8
+    ensures { result ≡ specs.tag state merged stamp }
+{
+    if stamp == b'0' {
+        if merged != b'0' {
+            return 0;
+        }
+        if state == b'o' {
+            return 1;
+        }
+        if state == b'c' {
+            return 2;
+        }
+        return 0;
+    }
+
+    if stamp != b'1' {
+        return 0;
+    }
+    if merged != b'1' {
+        return 0;
+    }
+    if state == b'c' {
+        return 3;
+    }
+    0
+}
+
+/// Classifies the first three bytes of any slice.
+#[total]
+pub fn classify(input: &[u8]) -> u8
+    ensures { result ≡ specs.verdict input.now }
+{
+    let state = byte_at(input, 0);
+    let merged = byte_at(input, 1);
+    let stamp = byte_at(input, 2);
+    decide(state, merged, stamp)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::classify;
+
+    #[test]
+    #[total]
+    fn accepted() {
+        assert!(classify(b"o00") == 1);
+        assert!(classify(b"c00") == 2);
+        assert!(classify(b"c11") == 3);
+    }
+
+    #[test]
+    #[total]
+    fn contradictory() {
+        assert!(classify(b"o01") == 0);
+        assert!(classify(b"o10") == 0);
+        assert!(classify(b"o11") == 0);
+        assert!(classify(b"c01") == 0);
+        assert!(classify(b"c10") == 0);
+    }
+
+    #[test]
+    #[total]
+    fn unknown_bytes() {
+        assert!(classify(b"x00") == 0);
+        assert!(classify(b"c20") == 0);
+        assert!(classify(b"c12") == 0);
+        assert!(classify(b"\xff11") == 0);
+        assert!(classify(b"o\x000") == 0);
+        assert!(classify(b"c1\xff") == 0);
+    }
+
+    #[test]
+    #[total]
+    fn short_inputs() {
+        assert!(classify(b"") == 0);
+        assert!(classify(b"o") == 0);
+        assert!(classify(b"c1") == 0);
+    }
+
+    #[test]
+    #[total]
+    fn arbitrary_tails() {
+        assert!(classify(b"o00\xff\x00") == 1);
+        assert!(classify(b"c00c11") == 2);
+        assert!(classify(b"c11\n\xff") == 3);
+        assert!(classify(b"x00o00") == 0);
+        assert!(classify(b"o11c11") == 0);
+    }
+}

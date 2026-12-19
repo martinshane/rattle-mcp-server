@@ -1,0 +1,58 @@
+-- Copyright 2026 Anthropic PBC
+-- SPDX-License-Identifier: Apache-2.0
+--
+-- Structural lookup proof adapted from Rattle's
+-- library/core/specs/Lemmas/Text/Utf8.antt.
+
+from RattleGenerated.Prelude use ThisTarget
+mod proofs {𝓁} ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use ℕ
+pub from Rattle.core.specs.Lemmas.Auto use with_elements as default_tactic
+use Rattle.kernel.crate.needs {𝓁} as needs
+from Rattle.kernel.specs use tag, verdict
+from native.List use get_or
+from std.List use List, [], ◌∷◌
+from std.Path use refl, ◌≡◌
+
+-- Every prefix, including an invalid one, has the same
+-- classification under any two suffixes.
+
+pub suffix : (a b c : ℕ) (xs ys : List ℕ)
+    → verdict (a ∷ b ∷ c ∷ xs) ≡ verdict (a ∷ b ∷ c ∷ ys)
+suffix a b c xs ys = refl
+
+-- Independent witnesses for the three accepted rows.
+
+pub open_case : (xs : List ℕ)
+    → verdict (111 ∷ 48 ∷ 48 ∷ xs) ≡ 1
+open_case xs = refl
+
+pub closed_unmerged_case : (xs : List ℕ)
+    → verdict (99 ∷ 48 ∷ 48 ∷ xs) ≡ 2
+closed_unmerged_case xs = refl
+
+pub merged_case : (xs : List ℕ)
+    → verdict (99 ∷ 49 ∷ 49 ∷ xs) ≡ 3
+merged_case xs = refl
+
+pub contradictory_case : (xs : List ℕ)
+    → verdict (111 ∷ 49 ∷ 49 ∷ xs) ≡ 0
+contradictory_case xs = refl
+
+pub unknown_case : (xs : List ℕ)
+    → verdict (255 ∷ 48 ∷ 48 ∷ xs) ≡ 0
+unknown_case xs = refl
+
+-- Connect the structural specification to the guarded reads.
+-- A missing third byte is binary zero, so both flag tests fail.
+
+pub indexed : (xs : List ℕ)
+    → verdict xs ≡ tag (get_or xs 0 0) (get_or xs 1 0) (get_or xs 2 0)
+indexed [] = refl
+indexed [ _ ] = refl
+indexed [ _, _ ] = refl
+indexed (_ ∷ _ ∷ _ ∷ _) = refl
+
+pub classify-returns : needs.classify-returns-goal
+classify-returns known = grind_qf (indexed known.args.input.now)

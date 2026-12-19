@@ -1,0 +1,54 @@
+-- Copyright 2026 Anthropic PBC
+-- SPDX-License-Identifier: Apache-2.0
+--
+-- The I/O history proofs are adapted from Rattle's
+-- examples/zlib/decompress and the local check CLI.
+-- The framing lemmas are specific to this protocol.
+
+from RattleGenerated.Prelude use ThisTarget
+mod proofs {𝓁} ⦃this_target : ThisTarget⦄ where
+
+mod Guarantee
+
+from Prim.Native.Nat use ℕ
+pub from Rattle.core.specs.Lemmas.Auto use auto as default_tactic
+use Rattle.check.crate.needs {𝓁} as needs
+from Rattle.check.specs use encode, response
+from Rattle.kernel.specs use verdict
+from Rattle.std.specs.Lemmas.Claims use only_own
+from native.List use length
+from std.List use List
+from std.Logic use ◌≢◌
+from std.Option use none
+from std.Path use ◌≡◌
+
+-- ---- Strict framing
+
+pub framed : (xs : List ℕ)
+    → length xs ≡ 3
+    → response xs ≡ encode (verdict xs)
+unfolding response
+framed xs exact = grind_qf
+
+pub misframed : (xs : List ℕ)
+    → length xs ≢ 3
+    → response xs ≡ none
+unfolding response
+misframed xs wrong = grind_qf
+
+pub ruleset answer-default_tactic =
+    (default_tactic, framed, misframed)
+
+-- ---- The executable's I/O history
+
+pub main-returns-else-read_input : needs.main-returns-else-read_input-goal
+main-returns-else-read_input known _ ends =
+    record { plain = tt; io = rw (only_own ends) grind }
+
+pub main-returns-else-answer : needs.main-returns-else-answer-goal
+main-returns-else-answer known _ ends =
+    record { plain = tt; io = rw (only_own ends) grind }
+
+pub main-returns : needs.main-returns-goal
+main-returns known _ ends =
+    record { plain = tt; io = rw (only_own ends) grind }

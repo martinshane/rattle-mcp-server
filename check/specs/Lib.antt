@@ -1,0 +1,23 @@
+-- SPDX-License-Identifier: Apache-2.0
+
+from Prim.Native.Nat use ℕ
+from Rattle.kernel.specs use verdict
+from native.Bool use eqb
+from native.List use length
+from std.Bool use cond
+from std.List use List, [], ◌∷◌
+from std.Option use Option, none, some
+
+-- A successful response contains one binary byte.
+-- The kernel's invalid result produces no response.
+
+abbrev pub encode : ℕ → Option (List ℕ)
+encode tag = cond (eqb tag 0) none (some [ tag ])
+
+-- Strict framing belongs to this CLI.
+
+unfoldable pub response : List ℕ → Option (List ℕ)
+response input =
+    cond (eqb (length input) 3)
+      (encode (verdict input))
+      none

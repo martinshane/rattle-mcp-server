@@ -1,0 +1,73 @@
+-- Copyright 2026 Anthropic PBC
+-- SPDX-License-Identifier: Apache-2.0
+--
+-- The I/O history proofs are adapted from Rattle's
+-- examples/zlib/decompress and the local check CLI.
+-- The framing lemmas are specific to this protocol.
+
+from RattleGenerated.Prelude use ThisTarget
+mod proofs {𝓁} ⦃this_target : ThisTarget⦄ where
+
+mod Guarantee
+
+from Prim.Native.Nat use ℕ
+pub from Rattle.core.specs.Lemmas.Auto use auto as default_tactic
+use Rattle.render.crate.needs {𝓁} as needs
+from Rattle.render.specs use encode, response, opened, closed, merged
+from Rattle.kernel.specs use verdict
+from Rattle.std.specs.Lemmas.Claims use only_own
+from native.List use length
+from std.List use List, [], ◌∷◌
+from std.Logic use ◌≢◌
+from std.Option use none, some
+from std.Path use refl, ◌≡◌
+
+-- Exact success rows. The suffix property concerns the library, not framing.
+
+pub open_result : response [ 111, 48, 48 ] ≡ some opened
+unfolding response
+open_result = refl
+
+pub closed_result : response [ 99, 48, 48 ] ≡ some closed
+unfolding response
+closed_result = refl
+
+pub merged_result : response [ 99, 49, 49 ] ≡ some merged
+unfolding response
+merged_result = refl
+
+pub rendered_suffix : (a b c : ℕ) (xs ys : List ℕ)
+    → encode (verdict (a ∷ b ∷ c ∷ xs))
+      ≡ encode (verdict (a ∷ b ∷ c ∷ ys))
+rendered_suffix a b c xs ys = refl
+
+-- ---- Strict framing
+
+pub framed : (xs : List ℕ)
+    → length xs ≡ 3
+    → response xs ≡ encode (verdict xs)
+unfolding response
+framed xs exact = grind_qf
+
+pub misframed : (xs : List ℕ)
+    → length xs ≢ 3
+    → response xs ≡ none
+unfolding response
+misframed xs wrong = grind_qf
+
+pub ruleset answer-default_tactic =
+    (default_tactic, framed, misframed)
+
+-- ---- The executable's I/O history
+
+pub main-returns-else-read_input : needs.main-returns-else-read_input-goal
+main-returns-else-read_input known _ ends =
+    record { plain = tt; io = rw (only_own ends) grind }
+
+pub main-returns-else-answer : needs.main-returns-else-answer-goal
+main-returns-else-answer known _ ends =
+    record { plain = tt; io = rw (only_own ends) grind }
+
+pub main-returns : needs.main-returns-goal
+main-returns known _ ends =
+    record { plain = tt; io = rw (only_own ends) grind }

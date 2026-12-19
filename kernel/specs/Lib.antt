@@ -1,0 +1,32 @@
+-- SPDX-License-Identifier: Apache-2.0
+
+from Prim.Native.Nat use ℕ
+from native.Bool use eqb
+from std.Bool use cond
+from std.List use List, [], ◌∷◌
+
+-- ASCII state: o = 111, c = 99.
+-- ASCII flags: 0 = 48, 1 = 49.
+-- Binary result: invalid = 0, open = 1,
+-- closed_unmerged = 2, merged = 3.
+
+abbrev pub tag : ℕ → ℕ → ℕ → ℕ
+tag state merged stamp =
+    cond (eqb stamp 48)
+      (cond (eqb merged 48)
+        (cond (eqb state 111) 1 (cond (eqb state 99) 2 0))
+        0)
+      (cond (eqb stamp 49)
+        (cond (eqb merged 49)
+          (cond (eqb state 99) 3 0)
+          0)
+        0)
+
+-- The application contract is defined structurally.
+-- No assumption is made about the input alphabet or tail.
+
+abbrev pub verdict : List ℕ → ℕ
+verdict [] = 0
+verdict [ _ ] = 0
+verdict [ _, _ ] = 0
+verdict (a ∷ b ∷ c ∷ _) = tag a b c

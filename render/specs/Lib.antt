@@ -1,0 +1,34 @@
+-- SPDX-License-Identifier: Apache-2.0
+
+from Prim.Native.Nat use ℕ
+from Rattle.kernel.specs use verdict
+from native.Bool use eqb
+from native.List use length
+from std.Bool use cond
+from std.List use List
+from std.Option use Option, none, some
+
+from text.TextBytes use bytes
+
+abbrev pub opened : List ℕ
+opened = bytes "{\"content\":[{\"type\":\"text\",\"text\":\"open\"}],\"isError\":false}"
+
+abbrev pub closed : List ℕ
+closed = bytes "{\"content\":[{\"type\":\"text\",\"text\":\"closed_unmerged\"}],\"isError\":false}"
+
+abbrev pub merged : List ℕ
+merged = bytes "{\"content\":[{\"type\":\"text\",\"text\":\"merged\"}],\"isError\":false}"
+
+abbrev pub encode : ℕ → Option (List ℕ)
+encode tag =
+    cond (eqb tag 1) (some opened)
+      (cond (eqb tag 2) (some closed)
+        (cond (eqb tag 3) (some merged) none))
+
+-- Strict framing belongs to this CLI.
+
+unfoldable pub response : List ℕ → Option (List ℕ)
+response input =
+    cond (eqb (length input) 3)
+      (encode (verdict input))
+      none

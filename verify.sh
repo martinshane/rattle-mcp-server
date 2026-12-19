@@ -1,0 +1,51 @@
+#!/usr/bin/env bash
+# Local Linux/amd64 verification. The build may fetch dependencies; the demo cannot.
+set -euo pipefail
+cd "$(dirname "$0")"
+mkdir -p .local
+python=.venv/bin/python
+image=$("$python" -B -c 'from demo import local_image; print(local_image())')
+inputs=(.bazelrc .bazelversion MODULE.bazel MODULE.bazel.lock kernel check render test_native.py test_render.py scripts/mutations.py)
+if [[ $# == 0 ]]; then
+    box=$(docker create --platform linux/amd64 --pull=never --cpus=6 --memory=20g "$image" sleep 5400)
+    trap 'docker rm -f "$box" >/dev/null' EXIT
+    docker start "$box" >/dev/null
+elif [[ $# == 2 && $1 == --prepared ]]; then
+    # Only for a trusted, disposable build container. No bind mounts or credentials.
+    box=$(docker container inspect --format '{{.Id}}' "$2")
+    test "$(docker inspect --format '{{.Image}}' "$box")" = "$(docker image inspect --format '{{.Id}}' "$image")"
+    test "$(docker inspect --format '{{json .Mounts}} {{.HostConfig.Privileged}} {{.Config.WorkingDir}}' "$box")" = '[] false /opt/site'
+    docker exec "$box" bash -ec 'test ! -e .git; test -f MODULE.bazel; test -f render/BUILD.bazel'
+    # Don't overwrite a prepared tree. Require matching sources and test drivers.
+    for f in "${inputs[@]}"; do
+        if test -d "$f"; then
+            files=("$f"/BUILD.bazel "$f"/src/*.rt "$f"/proofs/*.antt "$f"/specs/*.antt)
+        else
+            files=("$f")
+        fi
+        for src in "${files[@]}"; do
+            docker exec -i "$box" cmp - "${src#scripts/}" < "$src"
+        done
+    done
+else
+    printf 'usage: bash verify.sh [--prepared disposable-container]\n' >&2
+    exit 2
+fi
+if [[ $# == 0 ]]; then
+    for f in "${inputs[@]}"; do docker cp "$f" "$box:/opt/site/"; done
+fi
+"$python" -B -m unittest -v test_policy test_wire test_child
+docker exec "$box" bash -ec '
+    test "$(</opt/rattle-revision)" = 3237c1496bb7566637d2bacf51c67d8c984d4e56
+    printf "%s  %s\n" f33002fbf311d44a0c1d4df229dbcbed5bdb06e401a992fb12f615fdc35747e0 /opt/rattle/rattle/build/rattle | sha256sum -c -
+    bazel build --config=recheck --jobs=4 //kernel:kernel //check:check //render:render
+    bazel test --config=recheck --jobs=4 --nocache_test_results //kernel:kernel_test
+    python3 -B -m unittest -v test_native test_render
+'
+if [[ ${MUTATIONS:-0} == 1 ]]; then
+    docker exec "$box" python3 -B mutations.py
+    docker exec "$box" bazel build --config=recheck --jobs=4 //kernel:kernel //check:check //render:render
+fi
+bash scripts/stage.sh "$box"
+"$python" -B demo.py "$image"
+"$python" -B challenges.py "$image"
