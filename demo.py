@@ -33,7 +33,7 @@ def local_image(explicit=None):
     raise RuntimeError("Load the pinned toolchain image first: " + IMAGE)
 
 
-def params(path, image):
+def params(path, image, *, profile=False):
     return StdioServerParameters(
         command="docker",
         args=[
@@ -56,23 +56,27 @@ def params(path, image):
             "python3",
             "-BEs",
             "server.py",
+            *(["--six-field"] if profile else []),
         ],
     )
 
 
-async def demo(folder, image):
+async def demo(folder, image, *, profile=False):
     for name in ("server.py", "policy.py", "awesome-8.json", "rattle-14.json"):
         assert (folder / name).read_bytes() == (BASE / name).read_bytes(), "stale demo: run verify.sh"
-    assert {f.name for f in folder.iterdir()} == {
+    files = {
         "server.py",
         "policy.py",
         "awesome-8.json",
         "rattle-14.json",
         "pr-render",
     }
+    if profile:
+        files.add("pr-project")
+    assert {f.name for f in folder.iterdir()} == files
     async with (
         asyncio.timeout(60),
-        stdio_client(params(folder, image)) as (reader, writer),
+        stdio_client(params(folder, image, profile=profile)) as (reader, writer),
         ClientSession(reader, writer) as client,
     ):
         hello = await client.initialize()

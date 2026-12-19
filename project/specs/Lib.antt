@@ -1,0 +1,172 @@
+-- SPDX-License-Identifier: Apache-2.0
+--
+-- Offline projection specification over Coilson's public tree model.
+-- The parser and UTF-8 predicates are imported unchanged.
+
+from Prim.Native.Nat use ℕ, ◌≤◌
+from Rattle.coilson.specs.Equal use texts_same
+from Rattle.coilson.specs.Read use AreUtf8, read
+from Rattle.coilson.types use
+    Bool as Truth, Null, Number as Num, Object, String as Str,
+    tree-Json as Json,
+    tree-Json-Object-pair as Member,
+    tree-Json-Object-pair-list as Members,
+    tree-Json-Object-pair-list-back as back,
+    tree-Json-Object-pair-list-cons as add,
+    tree-Json-Object-pair-list-nil as nil,
+    tree-Json-Object-pair-make as entry
+from native.Bool use eqb
+from native.List use length
+from std.Bool use Bool, cond, false, true, ◌&&◌, ◌||◌
+from std.List use List, [], ◌∷◌
+from std.Logic use ◌⊎◌
+from std.Option use Option, none, some
+from std.Path use ◌≡◌
+from text.TextBytes use bytes
+
+abbrev pub Bytes : Type 0
+Bytes = List ℕ
+
+abbrev pub Pair : Type 0
+Pair = Bytes × Json
+
+abbrev pub same_text : Bytes → Bytes → Bool
+same_text = texts_same
+
+-- The six decoded keys, each in exactly one position.
+
+abbrev pub keys : Bytes → Bytes → Bytes → Bytes → Bytes → Bytes → Bool
+keys a b c d e f =
+    same_text a (bytes "number")
+    && same_text b (bytes "state")
+    && same_text c (bytes "merged")
+    && same_text d (bytes "merged_at")
+    && same_text e (bytes "title")
+    && same_text f (bytes "body")
+
+-- Lexical integer spelling matters.
+
+abbrev pub ticket : Json → Bool
+ticket (Num n) =
+    same_text n.text (bytes "8") || same_text n.text (bytes "14")
+ticket _ = false
+
+abbrev pub state : Json → ℕ
+state (Str s) =
+    cond (same_text s (bytes "open")) 111
+      (cond (same_text s (bytes "closed")) 99 0)
+state _ = 0
+
+abbrev pub merged : Json → ℕ
+merged (Truth b) = cond b 49 48
+merged _ = 0
+
+abbrev pub stamp : Json → ℕ
+stamp Null = 48
+stamp (Str s) =
+    cond (same_text s (bytes "2026-12-19T15:53:25Z")) 49 0
+stamp _ = 0
+
+abbrev pub free : Json → Bool → Bool
+free (Str _) _ = true
+free Null nullable = nullable
+free _ _ = false
+
+-- Projection is intentionally independent of PR consistency.
+
+abbrev pub assemble :
+    Bool → Bool → ℕ → ℕ → ℕ → Bool → Bool → Option Bytes
+assemble names number s m a title body =
+    cond (names && number && title && body)
+      (cond (eqb s 0 || eqb m 0 || eqb a 0)
+        none (some [ s, m, a ]))
+      none
+
+unfoldable pub row :
+    Pair → Pair → Pair → Pair → Pair → Pair → Option Bytes
+row a b c d e f =
+    assemble
+      (keys a.0 b.0 c.0 d.0 e.0 f.0)
+      (ticket a.1)
+      (state b.1)
+      (merged c.1)
+      (stamp d.1)
+      (free e.1 false)
+      (free f.1 true)
+
+abbrev pub pair : Member → Pair
+pair (entry name value) = (name, value)
+
+-- Match exactly six members of the generated recursive representation.
+
+unfoldable pub members : Members → Option Bytes
+members (add a (add b (add c (add d (add e (add f nil)))))) =
+    row (pair a) (pair b) (pair c) (pair d) (pair e) (pair f)
+members _ = none
+
+abbrev pub fields : List Pair → Option Bytes
+fields xs = members (back xs)
+
+abbrev pub tree : Json → Option Bytes
+tree (Object xs) = members xs
+tree _ = none
+
+abbrev pub mapped : Option Json → Option Bytes
+mapped none = none
+mapped (some j) = tree j
+
+-- Independent raw-input relation.
+-- A successful output must have a complete mathematical parse,
+-- a UTF-8-valid tree and the specified structural projection.
+
+unfoldable pub Accept : Bytes → Bytes → Type 0
+Accept raw packet =
+    (j : Json)
+    × (length raw ≤ 65536)
+    × (read 128 raw ≡ some j)
+    × AreUtf8 j
+    × (tree j ≡ some packet)
+
+-- Failure means that no packet satisfies the same relation.
+
+unfoldable pub Correct : Bytes → Option Bytes → Type 0
+Correct raw none = (packet : Bytes) → ¬ (Accept raw packet)
+Correct raw (some packet) = Accept raw packet
+
+abbrev pub Exit : ℕ → Bytes → Bytes → Type 0
+Exit status raw output =
+    ((status ≡ 0) × Correct raw (some output))
+    ⊎ ((status ≡ 2) × (output ≡ []) × Correct raw none)
+
+-- ---- Independent description of the supported profile
+
+abbrev pub body_value : Option Bytes → Json
+body_value none = Null
+body_value (some s) = Str s
+
+abbrev pub date_value : Bool → Json
+date_value false = Null
+date_value true = Str (bytes "2026-12-19T15:53:25Z")
+
+-- eight selects 8 rather than 14.
+-- opened, flag and dated are independent facts.
+
+abbrev pub profile :
+    Bool → Bool → Bool → Bool → Bytes → Option Bytes → Json
+profile eight opened flag dated title body =
+    Object (back [
+      (bytes "number", Num (record {
+         text = cond eight (bytes "8") (bytes "14")
+      })),
+      (bytes "state", Str (cond opened (bytes "open") (bytes "closed"))),
+      (bytes "merged", Truth flag),
+      (bytes "merged_at", date_value dated),
+      (bytes "title", Str title),
+      (bytes "body", body_value body)
+    ])
+
+-- Expected packet, defined directly from the three facts.
+
+abbrev pub facts : Bool → Bool → Bool → Bytes
+facts opened flag dated =
+    [ cond opened 111 99, cond flag 49 48, cond dated 49 48 ]

@@ -1,0 +1,131 @@
+-- SPDX-License-Identifier: Apache-2.0
+
+from Prim.Native.Nat use ℕ, ◌≤◌
+from Rattle.coilson.specs.Read use AreUtf8, read
+from Rattle.coilson.types use
+    Number as Num, String as Str, tree-Json as Json
+from Rattle.project.specs use
+    Accept, Bytes, Correct, assemble, body_value, date_value, facts,
+    free, members, profile, row, stamp, state, ticket, tree
+from native.List use length
+from std.Bool use Bool, cond, false, true
+from std.List use List, [], ◌∷◌
+from std.Option use Option, none, some
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+from text.TextBytes use bytes
+
+number-ok : (eight : Bool)
+    → ticket (Num (record {
+        text = cond eight (bytes "8") (bytes "14")
+      })) ≡ true
+number-ok true = refl
+number-ok false = refl
+
+state-ok : (opened : Bool)
+    → state (Str (cond opened (bytes "open") (bytes "closed")))
+      ≡ cond opened 111 99
+state-ok true = refl
+state-ok false = refl
+
+date-ok : (dated : Bool)
+    → stamp (date_value dated) ≡ cond dated 49 48
+date-ok true = refl
+date-ok false = refl
+
+body-ok : (body : Option Bytes)
+    → free (body_value body) true ≡ true
+body-ok none = refl
+body-ok (some _) = refl
+
+-- All eight fact combinations project, including contradictions.
+
+assembled : (s m a : Bool)
+    → assemble true true (cond s 111 99)
+        (cond m 49 48) (cond a 49 48) true true
+      ≡ some (facts s m a)
+assembled false false false = refl
+assembled false false true = refl
+assembled false true false = refl
+assembled false true true = refl
+assembled true false false = refl
+assembled true false true = refl
+assembled true true false = refl
+assembled true true true = refl
+
+-- The exact packet depends only on the three status facts.
+
+pub project-profile :
+    (n s m a : Bool) (title : Bytes) (body : Option Bytes)
+    → tree (profile n s m a title body) ≡ some (facts s m a)
+unfolding members row
+project-profile n s m a title body =
+    (λ i. assemble true (number-ok n i)
+        (state-ok s i) (cond m 49 48) (date-ok a i)
+        true (body-ok body i))
+    ∙ assembled s m a
+
+-- Neither replacing free text nor changing body nullability
+-- can affect the mathematical projection.
+
+pub leaves-independent :
+    (n s m a : Bool)
+    (title other : Bytes)
+    (body another : Option Bytes)
+    → tree (profile n s m a title body)
+      ≡ tree (profile n s m a other another)
+leaves-independent n s m a title other body another =
+    project-profile n s m a title body
+    ∙ sym (project-profile n s m a other another)
+
+-- Lift the result to complete, bounded raw documents.
+
+pub raw-profile :
+    (raw : Bytes) (n s m a : Bool)
+    (title : Bytes) (body : Option Bytes)
+    → length raw ≤ 65536
+    → read 128 raw ≡ some (profile n s m a title body)
+    → AreUtf8 (profile n s m a title body)
+    → Accept raw (facts s m a)
+unfolding Accept
+raw-profile raw n s m a title body small parsed fine =
+    (profile n s m a title body,
+      small, parsed, fine, project-profile n s m a title body)
+
+-- A correct implementation must produce the accepted packet.
+-- It cannot satisfy the specification by refusing valid inputs.
+
+pub exact : (raw p : Bytes) (result : Option Bytes)
+    → Accept raw p
+    → Correct raw result
+    → result ≡ some p
+unfolding Accept Correct
+exact raw p none accepted refused =
+    absurd (refused p accepted)
+exact raw p (some q)
+    (j, small, parsed, fine, projected)
+    (k, bound, found, valid, produced) =
+    let same : k ≡ j = cc only (parsed, found) in
+    sym produced ∙ ap tree same ∙ projected
+
+-- Explicit raw-input noninterference theorem.
+-- Raw lengths, whitespace, escaping and free text may all differ.
+
+pub raw-independent :
+    (x y : Bytes) (n s m a : Bool)
+    (t u : Bytes) (b c : Option Bytes)
+    (r q : Option Bytes)
+    → length x ≤ 65536
+    → length y ≤ 65536
+    → read 128 x ≡ some (profile n s m a t b)
+    → read 128 y ≡ some (profile n s m a u c)
+    → AreUtf8 (profile n s m a t b)
+    → AreUtf8 (profile n s m a u c)
+    → Correct x r
+    → Correct y q
+    → r ≡ q
+raw-independent x y n s m a t u b c r q
+    small-x small-y parsed-x parsed-y fine-x fine-y correct-x correct-y =
+    exact x (facts s m a) r
+      (raw-profile x n s m a t b small-x parsed-x fine-x) correct-x
+    ∙ sym (exact y (facts s m a) q
+      (raw-profile y n s m a u c small-y parsed-y fine-y) correct-y)

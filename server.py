@@ -60,7 +60,30 @@ ALLOWED = frozenset(
 
 def classify(raw, expected_number):
     # A single configured executable; no user-supplied commands, arguments or paths.
-    packet = project(raw, expected_number)
+    return render(project(raw, expected_number))
+
+
+def profile_packet(raw):
+    # Original bounded file bytes. Never rewrite, reorder or filter keys first.
+    status = subprocess.run(
+        [str(ROOT / "pr-project")], input=raw, capture_output=True, timeout=4, env={}, check=False
+    )
+    if status.returncode == 2 and not status.stdout and not status.stderr:
+        raise ValueError("unsupported record")
+    packet = status.stdout
+    if (
+        status.returncode
+        or status.stderr
+        or len(packet) != 3
+        or packet[0] not in b"oc"
+        or packet[1] not in b"01"
+        or packet[2] not in b"01"
+    ):
+        raise RuntimeError("invalid projection")
+    return packet
+
+
+def render(packet):
     status = subprocess.run(
         [str(ROOT / "pr-render")], input=packet, capture_output=True, timeout=4, env={}, check=False
     )
@@ -71,14 +94,24 @@ def classify(raw, expected_number):
     return json.loads(status.stdout)
 
 
-def call(args):
+def call(args, *, profile=False):
     selector = args.get("snapshot")
     if set(args) != {"snapshot"} or not isinstance(selector, str) or selector not in CASES:
         return text("invalid_snapshot", True)
     try:
         filename, number = CASES[selector]
         with (ROOT / filename).open("rb") as src:
-            record = decode(src.read(CAP + 1))
+            raw = src.read(CAP + 1)
+        record = decode(raw)
+        if profile:
+            # Separate trusted selector binding: the projector admits either number.
+            if (
+                not isinstance(record, dict)
+                or type(record.get("number")) is not int
+                or record["number"] != number
+            ):
+                raise ValueError("number")
+            return render(profile_packet(raw))
         return classify(record, number)
     except (KeyError, ValueError):
         return text("unavailable", True)
@@ -100,7 +133,8 @@ class Rate:
 
 
 class Session:
-    def __init__(self):
+    def __init__(self, *, profile=False):
+        self.profile = profile
         self.phase = "start"
         self.used = set()
         self.rate = Rate()
@@ -166,7 +200,11 @@ class Session:
             ):
                 return error(-32602, rid)
             try:
-                result = call(args) if self.rate.take(monotonic()) else text("rate_limited", True)
+                result = (
+                    call(args, profile=self.profile)
+                    if self.rate.take(monotonic())
+                    else text("rate_limited", True)
+                )
             except (RuntimeError, OSError, subprocess.SubprocessError):
                 return error(-32603, rid)
         else:
@@ -174,8 +212,8 @@ class Session:
         return {"jsonrpc": "2.0", "id": rid, "result": result}
 
 
-def serve(source, sink):
-    session = Session()
+def serve(source, sink, *, profile=False):
+    session = Session(profile=profile)
     while line := source.readline(CAP + 2):
         if not line.endswith(b"\n"):
             while line and not line.endswith(b"\n"):
@@ -195,4 +233,6 @@ def serve(source, sink):
 
 
 if __name__ == "__main__":
-    serve(sys.stdin.buffer, sys.stdout.buffer)
+    if sys.argv[1:] not in ([], ["--six-field"]):
+        sys.exit(2)
+    serve(sys.stdin.buffer, sys.stdout.buffer, profile=bool(sys.argv[1:]))

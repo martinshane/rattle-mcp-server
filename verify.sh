@@ -6,6 +6,10 @@ mkdir -p .local
 python=.venv/bin/python
 image=$("$python" -B -c 'from demo import local_image; print(local_image())')
 inputs=(.bazelrc .bazelversion MODULE.bazel MODULE.bazel.lock kernel check render test_native.py test_render.py scripts/mutations.py)
+# Optional standalone JSON check. Import only the reviewed, pinned upstream tree.
+if [[ -n ${COILSON_DIR:-} ]]; then
+    inputs+=(project test_project.py scripts/project_mutations.py)
+fi
 if [[ $# == 0 ]]; then
     box=$(docker create --platform linux/amd64 --pull=never --cpus=6 --memory=20g "$image" sleep 5400)
     trap 'docker rm -f "$box" >/dev/null' EXIT
@@ -34,7 +38,13 @@ fi
 if [[ $# == 0 ]]; then
     for f in "${inputs[@]}"; do docker cp "$f" "$box:/opt/site/"; done
 fi
-"$python" -B -m unittest -v test_policy test_wire test_child test_isolation
+if [[ -n ${COILSON_DIR:-} ]]; then
+    "$python" -B -m unittest -v scripts.test_verify_coilson
+    mode=check
+    if [[ $# == 0 ]]; then mode=install; fi
+    "$python" -B scripts/verify_coilson.py "$mode" "$COILSON_DIR" docker exec -i "$box"
+fi
+"$python" -B -m unittest -v test_policy test_wire test_child test_isolation test_profile
 docker exec "$box" bash -ec '
     test "$(</opt/rattle-revision)" = 3237c1496bb7566637d2bacf51c67d8c984d4e56
     printf "%s  %s\n" f33002fbf311d44a0c1d4df229dbcbed5bdb06e401a992fb12f615fdc35747e0 /opt/rattle/rattle/build/rattle | sha256sum -c -
@@ -45,6 +55,23 @@ docker exec "$box" bash -ec '
 if [[ ${MUTATIONS:-0} == 1 ]]; then
     docker exec "$box" python3 -B mutations.py
     docker exec "$box" bazel build --config=recheck --jobs=4 //kernel:kernel //check:check //render:render
+fi
+if [[ -n ${COILSON_DIR:-} ]]; then
+    docker exec "$box" bash -ec '
+        bazel build --config=recheck --jobs=4 //project:project
+        bazel test --config=recheck --jobs=4 --nocache_test_results //coilson:coilson_test
+        exe=bazel-bin/project/project
+        test -x "$exe"; test -s "$exe.verdict"; test ! -e "$exe.verdict.axioms"
+        cmp "$exe.verdict" "$exe"
+        sha256sum "$exe"
+        python3 -B -m unittest -v test_project
+    '
+    if [[ ${MUTATIONS:-0} == 1 ]]; then
+        docker exec "$box" python3 -B project_mutations.py
+        docker exec "$box" python3 -B -m unittest -v test_project
+    fi
+    bash scripts/stage.sh "$box" profile
+    "$python" -B profile_demo.py
 fi
 bash scripts/stage.sh "$box"
 "$python" -B demo.py "$image"

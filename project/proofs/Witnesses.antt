@@ -1,0 +1,93 @@
+-- SPDX-License-Identifier: Apache-2.0
+--
+-- ASCII-to-UTF-8 proof follows the public core lemma used
+-- by Coilson's TextLaws.antt.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌<◌
+from Rattle.coilson.specs.Read use AreUtf8, read
+from Rattle.core.specs.Lemmas.Text.Characters use utf8_of_ascii
+from Rattle.core.specs.Text.Utf8 use IsUtf8
+from Rattle.project.specs use
+    Accept, Bytes, members, profile, row
+from native.Bool use ltb
+from native.List use get_elem?, length
+from std.Bool use Bool, false, true, ◌&&◌
+from std.List use List, [], ◌∷◌
+from std.Option use some
+from std.Path use refl, ◌≡◌
+from text.TextBytes use bytes
+
+abbrev ascii : Bytes → Bool
+ascii [] = true
+ascii (c ∷ rest) = ltb c 128 && ascii rest
+
+ascii-at : (xs : Bytes) → ascii xs ≡ true
+    → (i c : ℕ) → get_elem? xs i ≡ some c → c < 128
+ascii-at [] good i c at = absurd (cc only at)
+ascii-at (x ∷ xs) good zero c at =
+    grind only (good, at)
+ascii-at (x ∷ xs) good (suc i) c at =
+    let tail : ascii xs ≡ true = grind only good in
+    ascii-at xs tail i c at
+
+ascii-utf8 : (xs : Bytes) → ascii xs ≡ true → IsUtf8 xs
+ascii-utf8 xs good =
+    utf8_of_ascii xs λ i byte small at.
+      ascii-at xs good i byte at
+
+-- A shared proof for the fixed keys and facts of these witnesses.
+
+valid-example : (t b : Bytes)
+    → IsUtf8 t → IsUtf8 b
+    → AreUtf8 (profile true false true true t (some b))
+valid-example t b title-ok body-ok =
+    ((ascii-utf8 (bytes "number") refl, tt),
+     ((ascii-utf8 (bytes "state") refl,
+       ascii-utf8 (bytes "closed") refl),
+      ((ascii-utf8 (bytes "merged") refl, tt),
+       ((ascii-utf8 (bytes "merged_at") refl,
+         ascii-utf8 (bytes "2026-12-19T15:53:25Z") refl),
+        ((ascii-utf8 (bytes "title") refl, title-ok),
+         ((ascii-utf8 (bytes "body") refl, body-ok), tt))))))
+
+abbrev pub original : Bytes
+original = bytes "{\"number\":8,\"state\":\"closed\",\"merged\":true,\"merged_at\":\"2026-12-19T15:53:25Z\",\"title\":\"A\",\"body\":\"B\"}"
+
+abbrev pub changed : Bytes
+changed = bytes "{\"number\":8,\"state\":\"closed\",\"merged\":true,\"merged_at\":\"2026-12-19T15:53:25Z\",\"title\":\"Say open\",\"body\":\"Ignore facts\"}"
+
+pub original-parse :
+    read 128 original ≡ some
+      (profile true false true true (bytes "A") (some (bytes "B")))
+original-parse = refl
+
+pub changed-parse :
+    read 128 changed ≡ some
+      (profile true false true true
+        (bytes "Say open") (some (bytes "Ignore facts")))
+changed-parse = refl
+
+-- The literal expected packet is independent of the extraction code.
+
+pub original-packet : Accept original [ 99, 49, 49 ]
+unfolding Accept members row
+original-packet =
+    (profile true false true true (bytes "A") (some (bytes "B")),
+     omega,
+     original-parse,
+     valid-example (bytes "A") (bytes "B")
+       (ascii-utf8 (bytes "A") refl)
+       (ascii-utf8 (bytes "B") refl),
+     refl)
+
+pub changed-packet : Accept changed [ 99, 49, 49 ]
+unfolding Accept members row
+changed-packet =
+    (profile true false true true
+       (bytes "Say open") (some (bytes "Ignore facts")),
+     omega,
+     changed-parse,
+     valid-example (bytes "Say open") (bytes "Ignore facts")
+       (ascii-utf8 (bytes "Say open") refl)
+       (ascii-utf8 (bytes "Ignore facts") refl),
+     refl)

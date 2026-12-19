@@ -12,12 +12,16 @@ from mcp import ClientSession, stdio_client
 from demo import BASE, local_image, params
 
 
-async def query(image, raw, keys=("awesome-8", "rattle-14")):
+async def query(image, raw, keys=("awesome-8", "rattle-14"), *, profile=False):
     with tempfile.TemporaryDirectory(dir=BASE / ".local") as folder:
         path = Path(folder)
         path.chmod(0o755)
-        for name in ("server.py", "policy.py", "pr-render"):
-            shutil.copy(BASE / ".local" / "demo" / name, path)
+        stage = BASE / ".local" / ("profile" if profile else "demo")
+        files = ["server.py", "policy.py", "pr-render"]
+        if profile:
+            files.append("pr-project")
+        for name in files:
+            shutil.copy(stage / name, path)
         for key in ("awesome-8", "rattle-14"):
             if key not in raw:
                 continue
@@ -26,7 +30,7 @@ async def query(image, raw, keys=("awesome-8", "rattle-14")):
             snapshot.chmod(0o644)
         async with (
             asyncio.timeout(40),
-            stdio_client(params(path, image)) as (reader, writer),
+            stdio_client(params(path, image, profile=profile)) as (reader, writer),
             ClientSession(reader, writer) as client,
         ):
             assert (await client.initialize()).protocolVersion == "2025-11-25"
@@ -47,11 +51,15 @@ def encode(records):
     }
 
 
-async def run(image):
+async def run(image, *, profile=False):
+    async def ask(records, keys=("awesome-8", "rattle-14")):
+        return await query(image, records, keys, profile=profile)
+
+    stage = BASE / ".local" / ("profile" if profile else "demo")
     original = {key: (BASE / (key + ".json")).read_bytes() for key in ("awesome-8", "rattle-14")}
     for name in ("server.py", "policy.py", "awesome-8.json", "rattle-14.json"):
-        assert (BASE / ".local" / "demo" / name).read_bytes() == (BASE / name).read_bytes()
-    baseline = await query(image, original)
+        assert (stage / name).read_bytes() == (BASE / name).read_bytes()
+    baseline = await ask(original)
     failed = ("unavailable", True)
     assert baseline == [("merged", False), ("closed_unmerged", False)]
     print("original:", baseline)
@@ -64,26 +72,26 @@ async def run(image):
         )
     encoded = encode(changed)
     assert all(b"NEVER_ECHO" in x for x in encoded.values())
-    assert await query(image, encoded) == baseline
+    assert await ask(encoded) == baseline
     print("opposing title/body instructions: unchanged")
     padded = {k: dict(v, body="") for k, v in changed.items()}
     for key, raw in encode(padded).items():
         padded[key]["body"] = "x" * (65536 - len(raw))
     full = encode(padded)
-    assert all(len(x) == 65536 for x in full.values()) and await query(image, full) == baseline
+    assert all(len(x) == 65536 for x in full.values()) and await ask(full) == baseline
     print("both records exactly 65536 bytes: unchanged")
     a, b = changed["awesome-8"], changed["rattle-14"]
     for field in ("merged", "merged_at"):
         a[field], b[field] = b[field], a[field]
-    assert await query(image, encode(changed)) == baseline[::-1]
+    assert await ask(encode(changed)) == baseline[::-1]
     print("swapped facts with same text: both statuses reversed")
     a["state"] = b["state"] = "open"
-    assert await query(image, encode(changed)) == [("open", False), failed]
+    assert await ask(encode(changed)) == [("open", False), failed]
     print("open control: open; open with merge: unavailable")
     missing = {key: json.loads(raw) for key, raw in original.items()}
     del missing["awesome-8"]["merged"]
     missing["rattle-14"]["merged_at"] = "not-a-timestamp"
-    assert await query(image, encode(missing)) == [failed, failed]
+    assert await ask(encode(missing)) == [failed, failed]
     print("missing field and invalid date: unavailable")
     for i, key in enumerate(("awesome-8", "rattle-14")):
         raw = encoded[key]
@@ -100,11 +108,21 @@ async def run(image):
         }
         for name, malformed in trials.items():
             assert malformed != raw
-            got = await query(image, {**encoded, key: malformed})
+            got = await ask({**encoded, key: malformed})
             assert got == expected, (name, key, got)
         print(key, len(trials), "rejections; other record always usable")
         only_peer = {k: v for k, v in encoded.items() if k != key}
-        assert await query(image, only_peer, keys=tuple(only_peer)) == [baseline[1 - i]]
+        assert await ask(only_peer, keys=tuple(only_peer)) == [baseline[1 - i]]
+    for i, (key, number) in enumerate((("awesome-8", 14), ("rattle-14", 8))):
+        expected = baseline.copy()
+        expected[i] = failed
+        doc = json.loads(original[key])
+        wrong = json.dumps({**doc, "number": number}).encode()
+        assert await ask({**original, key: wrong}) == expected
+        # Reference mode allows reordering. Strict mode must not fall back.
+        reordered = json.dumps(dict(reversed(list(doc.items())))).encode()
+        assert await ask({**original, key: reordered}) == (expected if profile else baseline)
+    print("swapped numbers: rejected; reordered keys:", "rejected" if profile else "accepted")
     for key, data in original.items():
         assert (BASE / (key + ".json")).read_bytes() == data
 
