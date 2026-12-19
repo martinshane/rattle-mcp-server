@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Stage only the checked consumer plus the three public adapter inputs.
+# Stage only the checked consumer plus the public adapter inputs.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 box=${1:?built container ID required}
@@ -18,8 +18,8 @@ docker exec "$box" bash -ec '
 docker exec "$box" bash -ec 'cat bazel-bin/render/render' > "$stage/pr-render"
 expected=$(docker exec "$box" sha256sum bazel-bin/render/render.verdict | cut -d ' ' -f1)
 printf '%s  %s\n' "$expected" "$stage/pr-render" | shasum -a 256 -c -
-cp server.py policy.py snapshots.json "$stage/"
+cp server.py policy.py awesome-8.json rattle-14.json "$stage/"
 chmod 755 "$stage" "$stage/pr-render"
-chmod 644 "$stage"/*.py "$stage/snapshots.json"
+chmod 644 "$stage"/*.py "$stage"/*.json
 if test -e .local/demo; then mv .local/demo "$stage.prev"; fi
 mv "$stage" .local/demo

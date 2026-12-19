@@ -61,12 +61,13 @@ def params(path, image):
 
 
 async def demo(folder, image):
-    for name in ("server.py", "policy.py", "snapshots.json"):
+    for name in ("server.py", "policy.py", "awesome-8.json", "rattle-14.json"):
         assert (folder / name).read_bytes() == (BASE / name).read_bytes(), "stale demo: run verify.sh"
     assert {f.name for f in folder.iterdir()} == {
         "server.py",
         "policy.py",
-        "snapshots.json",
+        "awesome-8.json",
+        "rattle-14.json",
         "pr-render",
     }
     async with (

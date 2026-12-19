@@ -34,7 +34,7 @@ fi
 if [[ $# == 0 ]]; then
     for f in "${inputs[@]}"; do docker cp "$f" "$box:/opt/site/"; done
 fi
-"$python" -B -m unittest -v test_policy test_wire test_child
+"$python" -B -m unittest -v test_policy test_wire test_child test_isolation
 docker exec "$box" bash -ec '
     test "$(</opt/rattle-revision)" = 3237c1496bb7566637d2bacf51c67d8c984d4e56
     printf "%s  %s\n" f33002fbf311d44a0c1d4df229dbcbed5bdb06e401a992fb12f615fdc35747e0 /opt/rattle/rattle/build/rattle | sha256sum -c -

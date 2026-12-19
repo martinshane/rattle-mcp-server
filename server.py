@@ -10,7 +10,7 @@ from time import monotonic
 from policy import CAP, decode, project
 
 VERSION = "2025-11-25"
-CASES = {"awesome-8": 8, "rattle-14": 14}
+CASES = {"awesome-8": ("awesome-8.json", 8), "rattle-14": ("rattle-14.json", 14)}
 TOOL = {
     "name": "pr_status",
     "description": "Classify an offline public PR snapshot. This does not query GitHub.",
@@ -76,11 +76,10 @@ def call(args):
     if set(args) != {"snapshot"} or not isinstance(selector, str) or selector not in CASES:
         return text("invalid_snapshot", True)
     try:
-        with (ROOT / "snapshots.json").open("rb") as src:
-            db = decode(src.read(CAP + 1))
-        if not isinstance(db, dict) or set(db) != set(CASES):
-            raise ValueError("snapshot")
-        return classify(db[selector], CASES[selector])
+        filename, number = CASES[selector]
+        with (ROOT / filename).open("rb") as src:
+            record = decode(src.read(CAP + 1))
+        return classify(record, number)
     except (KeyError, ValueError):
         return text("unavailable", True)
 

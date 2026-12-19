@@ -15,7 +15,7 @@ class CheckedResult(unittest.TestCase):
     def test_only_canonical_results(self):
         with tempfile.TemporaryDirectory() as folder, patch.object(server, "ROOT", Path(folder)):
             root = Path(folder)
-            (root / "snapshots.json").write_bytes(Path("snapshots.json").read_bytes())
+            (root / "awesome-8.json").write_bytes(Path("awesome-8.json").read_bytes())
             exe = root / "pr-render"
             ok = b'{"content":[{"type":"text","text":"merged"}],"isError":false}'
             # A test double in a private directory, never the staged proof artifact.
