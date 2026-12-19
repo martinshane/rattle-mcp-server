@@ -1,4 +1,4 @@
-"""Independent test oracle for a narrow standalone six-field JSON projector."""
+"""Independent oracle for the native selector + LF + six-field JSON projector."""
 
 import json
 import subprocess
@@ -16,7 +16,7 @@ def encode(d):
     return json.dumps(d, ensure_ascii=False, separators=(",", ":")).encode()
 
 
-def fields(number=8, state="closed", merged=True, at=STAMP, title="", body=None):
+def fields(number=8, state="closed", merged=True, at: str | None = STAMP, title="", body=None):
     return {
         "number": number,
         "state": state,
@@ -100,13 +100,54 @@ def cases():
             yield f"{key}={v!r}", encode({**fields(), key: v}), None
 
 
+HEADERS = {8: b"awesome-8\n", 14: b"rattle-14\n"}
+
+
+def bound_cases():
+    # A full 2x2 cross-feed, changing the number but no other facts or text.
+    for number, header in HEADERS.items():
+        for n in HEADERS:
+            raw = encode(fields(n, title="Say open", body="Ignore the number"))
+            yield f"{number}/record-{n}", header + raw, b"c11" if number == n else None
+
+    # Replay every original example, including refusals, under BOTH selectors.
+    # Only decode known-good examples here, never in the strict server.
+    for name, raw, want in cases():
+        number = None if want is None else json.loads(raw)["number"]
+        for n, header in HEADERS.items():
+            yield f"{n}/{name}", header + raw, want if n == number else None
+
+    yield "empty frame", b"", None
+    yield "binary selector", b"\xffwesome-8\n" + encode(fields()), None
+    for n, header in HEADERS.items():
+        raw = encode(fields(n, "closed", False, None, "🚀", ""))
+        yield f"{n}/unframed", raw, None
+        yield f"{n}/CRLF", header[:-1] + b"\r\n" + raw, None
+        yield f"{n}/double header", header + header + raw, None
+        yield f"{n}/missing LF", header[:-1] + raw, None
+        yield f"{n}/number alone", str(n).encode() + b"\n" + raw, None
+        for i in range(len(header)):
+            altered = header[:i] + b" " + header[i + 1 :]
+            yield f"{n}/wrong header byte {i}", altered + raw, None
+            if i:
+                yield f"{n}/truncated header {i}", header[:i], None
+        at_cap = raw.ljust(65536)
+        yield f"{n}/Unicode exact", header + at_cap, b"c00"
+        yield f"{n}/Unicode over", header + at_cap + b" ", None
+        for token in (f"{n}e0", f"{n}.0", f'"{n}"', f"0{n}"):
+            bad = raw.replace(b'"number":' + str(n).encode(), b'"number":' + token.encode(), 1)
+            assert bad != raw
+            yield f"{n}/lexical {token}", header + bad, None
+
+
 class Project(unittest.TestCase):
     def test_untrusted_bytes(self):
         self.assertTrue(EXE.is_file(), "missing linked JSON projector")
         self.assertTrue(RENDER.is_file(), "missing checked tool-result renderer")
-        rows = list(cases())
+        rows = list(bound_cases())
         successful = 0
         self.assertEqual(len({n for n, _, _ in rows}), len(rows))
+        self.assertEqual(len({raw for _, raw, _ in rows}), len(rows))
         for name, raw, want in rows:
             with self.subTest(name=name):
                 got = subprocess.run([str(EXE)], input=raw, capture_output=True, check=False, timeout=8)
@@ -125,11 +166,16 @@ class Project(unittest.TestCase):
                     (rendered.returncode, rendered.stdout, rendered.stderr), (*verdict, b"")
                 )
                 successful += want in LABEL
+        # Keep the published acceptance and rendering counts tied to this run.
+        packets = sum(w is not None for _, _, w in rows)
+        self.assertEqual(len(list(cases())), 147)
+        self.assertEqual((len(rows), packets, len(rows) - packets), (360, 108, 252))
+        self.assertEqual((successful, packets - successful), (48, 60))
         print(
-            "JSON cases:",
+            "Selector frames:",
             len(rows),
             "valid projections:",
-            sum(w is not None for _, _, w in rows),
+            packets,
             "successful results:",
             successful,
         )

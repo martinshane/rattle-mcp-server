@@ -5,7 +5,7 @@
 // and the local check consumer.
 // JSON parsing is provided by Coilson.
 
-//! Project one bounded offline JSON document into three ASCII bytes.
+//! Project one selector-framed offline JSON document into three ASCII bytes.
 //! No title, body, number or timestamp is written to stdout.
 //! Exit 0 on success, 2 outside the profile, 1 on I/O failure.
 //! The upstream reader buffers stdin before applying the size cap.
@@ -40,30 +40,56 @@ fn main() -> u8
 fn answer(input: &[u8]) -> Option<[u8; 3]>
     ensures { specs.Correct input.now result }
 {
+    if input.len() < 10 {
+        return None;
+    }
+
+    let (head, raw) = input.split_at(10);
+
+    if equal_bytes(head, b"awesome-8\n") {
+        return document(true, raw);
+    }
+    if equal_bytes(head, b"rattle-14\n") {
+        return document(false, raw);
+    }
+    None
+}
+
+#[total]
+fn equal_bytes(a: &[u8], b: &[u8]) -> bool
+    ensures { (result ≡ true) ↔ (a.now ≡ b.now) }
+{
+    a == b
+}
+
+#[total]
+fn document(eight: bool, input: &[u8]) -> Option<[u8; 3]>
+    ensures { specs.ForNumber eight input.now result }
+{
     if input.len() > 65536 {
         return None;
     }
 
     let parsed = read(input);
-    convert(&parsed)
+    convert(eight, &parsed)
 }
 
 #[total]
-fn convert(parsed: &Option<Json>) -> Option<[u8; 3]>
-    ensures { result ≡ specs.mapped parsed.now }
+fn convert(eight: bool, parsed: &Option<Json>) -> Option<[u8; 3]>
+    ensures { result ≡ specs.mapped eight parsed.now }
 {
     match parsed {
-        Some(value) => return tree(value),
+        Some(value) => return tree(eight, value),
         None => return None,
     }
 }
 
 #[total]
-fn tree(value: &Json) -> Option<[u8; 3]>
-    ensures { result ≡ specs.tree value.now }
+fn tree(eight: bool, value: &Json) -> Option<[u8; 3]>
+    ensures { result ≡ specs.tree eight value.now }
 {
     match value {
-        Json::Object(items) => return fields(items.as_slice()),
+        Json::Object(items) => return fields(eight, items.as_slice()),
         Json::Null => return None,
         Json::Bool(_) => return None,
         Json::Number(_) => return None,
@@ -73,14 +99,15 @@ fn tree(value: &Json) -> Option<[u8; 3]>
 }
 
 #[total]
-fn fields(items: &[(String, Json)]) -> Option<[u8; 3]>
-    ensures { result ≡ specs.fields items.now }
+fn fields(eight: bool, items: &[(String, Json)]) -> Option<[u8; 3]>
+    ensures { result ≡ specs.fields eight items.now }
 {
     if items.len() != 6 {
         return None;
     }
 
     row(
+        eight,
         &items[0],
         &items[1],
         &items[2],
@@ -92,6 +119,7 @@ fn fields(items: &[(String, Json)]) -> Option<[u8; 3]>
 
 #[total]
 fn row(
+    eight: bool,
     a: &(String, Json),
     b: &(String, Json),
     c: &(String, Json),
@@ -99,7 +127,7 @@ fn row(
     e: &(String, Json),
     f: &(String, Json),
 ) -> Option<[u8; 3]>
-    ensures { result ≡ specs.row a.now b.now c.now d.now e.now f.now }
+    ensures { result ≡ specs.row eight a.now b.now c.now d.now e.now f.now }
 {
     let names = keys(
         a.0.as_str(),
@@ -112,7 +140,7 @@ fn row(
 
     assemble(
         names,
-        ticket(&a.1),
+        ticket(eight, &a.1),
         state(&b.1),
         merged(&c.1),
         stamp(&d.1),
@@ -152,14 +180,14 @@ fn keys(a: &str, b: &str, c: &str, d: &str, e: &str, f: &str) -> bool
 }
 
 #[total]
-fn ticket(value: &Json) -> bool
-    ensures { result ≡ specs.ticket value.now }
+fn ticket(eight: bool, value: &Json) -> bool
+    ensures { result ≡ specs.ticket eight value.now }
 {
     match value {
         Json::Number(n) => {
             let s = n.as_str();
-            if same_text(s, "8") {
-                return true;
+            if eight {
+                return same_text(s, "8");
             }
             return same_text(s, "14");
         }

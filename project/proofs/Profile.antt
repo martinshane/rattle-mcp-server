@@ -1,21 +1,173 @@
 -- SPDX-License-Identifier: Apache-2.0
 
-from Prim.Native.Nat use ℕ, ◌≤◌
+from Prim.Native.Nat use ℕ, ◌+◌, ◌<◌, ◌≤◌
 from Rattle.coilson.specs.Read use AreUtf8, read
 from Rattle.coilson.types use
     Number as Num, String as Str, tree-Json as Json
 from Rattle.project.specs use
-    Accept, Bytes, Correct, assemble, body_value, date_value, facts,
-    free, members, profile, row, stamp, state, ticket, tree
-from native.List use length
+    Accept, Bytes, Correct, Document, Exit, ForNumber, assemble,
+    body_value, date_value, facts, frame, free, header, members,
+    profile, row, same_text, stamp, state, ticket, tree
+from native.List use
+    drop, length, length-append, take, take-append-drop
 from std.Bool use Bool, cond, false, true
-from std.List use List, [], ◌∷◌
-from std.Option use Option, none, some
-from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Logic use inl, inr, ◌≢◌
+from std.Option use Option, none, none-ne-some, some, some-injective
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
 from text.TextBytes use bytes
 
+-- ---- Exact framing
+
+header-length : (n : Bool) → length (header n) ≡ 10
+header-length true = refl
+header-length false = refl
+
+pub frame-length : (n : Bool) (raw : Bytes)
+    → length (frame n raw) ≡ 10 + length raw
+frame-length n raw =
+    length-append (header n) raw
+    ∙ ap (λ (k : ℕ). k + length raw) (header-length n)
+
+front : (n : Bool) (raw : Bytes)
+    → take 10 (frame n raw) ≡ header n
+front true raw = refl
+front false raw = refl
+
+rest : (n : Bool) (raw : Bytes)
+    → drop 10 (frame n raw) ≡ raw
+rest true raw = refl
+rest false raw = refl
+
+-- A left inverse for the two literal headers.
+
+recognizes-eight : (n : Bool)
+    → same_text (header n) (header true) ≡ n
+recognizes-eight true = refl
+recognizes-eight false = refl
+
+header-injective : (n k : Bool)
+    → header n ≡ header k → n ≡ k
+header-injective n k same =
+    sym (recognizes-eight n)
+    ∙ ap (λ h. same_text h (header true)) same
+    ∙ recognizes-eight k
+
+pub reassemble : (wire : Bytes) (n : Bool)
+    → take 10 wire ≡ header n
+    → wire ≡ frame n (drop 10 wire)
+reassemble wire n prefix =
+    sym (take-append-drop 10 wire)
+    ∙ ap (λ h. h ++ drop 10 wire) prefix
+
+-- Construct an explicit witness for the whole-frame relation.
+
+pub framed : (n : Bool) (raw packet : Bytes)
+    → Document n raw packet
+    → Accept (frame n raw) packet
+unfolding Accept
+framed n raw packet doc = (n, raw, refl, doc)
+
+-- Any alternative witness has precisely the same number and raw bytes.
+
+pub unframe : (n : Bool) (raw packet : Bytes)
+    → Accept (frame n raw) packet
+    → Document n raw packet
+unfolding Accept
+unframe n raw packet (k, other, whole, doc) =
+    let heads : header k ≡ header n =
+      sym (front k other)
+      ∙ ap (take 10) (sym whole)
+      ∙ front n raw in
+    let tails : other ≡ raw =
+      sym (rest k other)
+      ∙ ap (drop 10) (sym whole)
+      ∙ rest n raw in
+    let same : k ≡ n = header-injective k n heads in
+    subst (λ xs. Document n xs packet) tails
+      (subst (λ m. Document m other packet) same doc)
+
+-- Both branches of the document contract lift to complete frames.
+
+lift-answer : (n : Bool) (raw : Bytes) (result : Option Bytes)
+    → ForNumber n raw result
+    → Correct (frame n raw) result
+unfolding ForNumber Correct
+lift-answer n raw none denied = λ packet accepted.
+    denied packet (unframe n raw packet accepted)
+lift-answer n raw (some packet) doc =
+    framed n raw packet doc
+
+routed : (wire : Bytes) (n : Bool) (result : Option Bytes)
+    → take 10 wire ≡ header n
+    → ForNumber n (drop 10 wire) result
+    → Correct wire result
+routed wire n result prefix good =
+    subst (λ xs. Correct xs result)
+      (sym (reassemble wire n prefix))
+      (lift-answer n (drop 10 wire) result good)
+
+-- Specialize the two rules so the dispatch proof need not infer n.
+
+pub via-eight : (wire : Bytes) (result : Option Bytes)
+    → take 10 wire ≡ header true
+    → ForNumber true (drop 10 wire) result
+    → Correct wire result
+via-eight wire result = routed wire true result
+
+pub via-fourteen : (wire : Bytes) (result : Option Bytes)
+    → take 10 wire ≡ header false
+    → ForNumber false (drop 10 wire) result
+    → Correct wire result
+via-fourteen wire result = routed wire false result
+
+pub short-wire : (wire : Bytes)
+    → length wire < 10
+    → Correct wire none
+unfolding Correct Accept
+short-wire wire small = λ packet witness.
+    let size = ap length witness.2 in
+    let bound = frame-length witness.0 witness.1 in
+    omega only (small, size, bound)
+
+neither : (head : Bytes)
+    → head ≢ header true
+    → head ≢ header false
+    → (n : Bool) → head ≢ header n
+neither head first second true = first
+neither head first second false = second
+
+pub bad-header : (wire : Bytes)
+    → take 10 wire ≢ header true
+    → take 10 wire ≢ header false
+    → Correct wire none
+unfolding Correct Accept
+bad-header wire first second = λ packet witness.
+    neither (take 10 wire) first second witness.0
+      (ap (take 10) witness.2 ∙ front witness.0 witness.1)
+
+pub rejection-exact : (wire : Bytes) (result : Option Bytes)
+    → Correct wire none
+    → Correct wire result
+    → result ≡ none
+unfolding Correct
+rejection-exact wire none denied actual = refl
+rejection-exact wire (some packet) denied actual =
+    absurd (denied packet actual)
+
+pub malformed : (wire : Bytes) (result : Option Bytes)
+    → take 10 wire ≢ header true
+    → take 10 wire ≢ header false
+    → Correct wire result
+    → result ≡ none
+malformed wire result first second actual =
+    rejection-exact wire result
+      (bad-header wire first second) actual
+
+-- ---- Independent six-field profile
+
 number-ok : (eight : Bool)
-    → ticket (Num (record {
+    → ticket eight (Num (record {
         text = cond eight (bytes "8") (bytes "14")
       })) ≡ true
 number-ok true = refl
@@ -52,11 +204,9 @@ assembled true false true = refl
 assembled true true false = refl
 assembled true true true = refl
 
--- The exact packet depends only on the three status facts.
-
 pub project-profile :
     (n s m a : Bool) (title : Bytes) (body : Option Bytes)
-    → tree (profile n s m a title body) ≡ some (facts s m a)
+    → tree n (profile n s m a title body) ≡ some (facts s m a)
 unfolding members row
 project-profile n s m a title body =
     (λ i. assemble true (number-ok n i)
@@ -64,20 +214,17 @@ project-profile n s m a title body =
         true (body-ok body i))
     ∙ assembled s m a
 
--- Neither replacing free text nor changing body nullability
--- can affect the mathematical projection.
-
 pub leaves-independent :
     (n s m a : Bool)
     (title other : Bytes)
     (body another : Option Bytes)
-    → tree (profile n s m a title body)
-      ≡ tree (profile n s m a other another)
+    → tree n (profile n s m a title body)
+      ≡ tree n (profile n s m a other another)
 leaves-independent n s m a title other body another =
     project-profile n s m a title body
     ∙ sym (project-profile n s m a other another)
 
--- Lift the result to complete, bounded raw documents.
+-- ---- Matching raw documents
 
 pub raw-profile :
     (raw : Bytes) (n s m a : Bool)
@@ -85,29 +232,38 @@ pub raw-profile :
     → length raw ≤ 65536
     → read 128 raw ≡ some (profile n s m a title body)
     → AreUtf8 (profile n s m a title body)
-    → Accept raw (facts s m a)
-unfolding Accept
+    → Accept (frame n raw) (facts s m a)
+unfolding Document
 raw-profile raw n s m a title body small parsed fine =
-    (profile n s m a title body,
-      small, parsed, fine, project-profile n s m a title body)
+    framed n raw (facts s m a)
+      (profile n s m a title body,
+       small, parsed, fine, project-profile n s m a title body)
 
--- A correct implementation must produce the accepted packet.
--- It cannot satisfy the specification by refusing valid inputs.
-
-pub exact : (raw p : Bytes) (result : Option Bytes)
-    → Accept raw p
-    → Correct raw result
-    → result ≡ some p
-unfolding Accept Correct
-exact raw p none accepted refused =
-    absurd (refused p accepted)
-exact raw p (some q)
+document-exact : (n : Bool) (raw p q : Bytes)
+    → Document n raw p
+    → Document n raw q
+    → some q ≡ some p
+unfolding Document
+document-exact n raw p q
     (j, small, parsed, fine, projected)
     (k, bound, found, valid, produced) =
     let same : k ≡ j = cc only (parsed, found) in
-    sym produced ∙ ap tree same ∙ projected
+    sym produced ∙ ap (tree n) same ∙ projected
 
--- Explicit raw-input noninterference theorem.
+-- A correct answer cannot refuse or alter an accepted packet.
+
+pub exact : (wire p : Bytes) (result : Option Bytes)
+    → Accept wire p
+    → Correct wire result
+    → result ≡ some p
+unfolding Accept Correct
+exact wire p none accepted refused =
+    absurd (refused p accepted)
+exact wire p (some q) (n, raw, whole, doc) other =
+    let accepted : Accept (frame n raw) q =
+      subst (λ xs. Accept xs q) whole other in
+    document-exact n raw p q doc (unframe n raw q accepted)
+
 -- Raw lengths, whitespace, escaping and free text may all differ.
 
 pub raw-independent :
@@ -120,12 +276,88 @@ pub raw-independent :
     → read 128 y ≡ some (profile n s m a u c)
     → AreUtf8 (profile n s m a t b)
     → AreUtf8 (profile n s m a u c)
-    → Correct x r
-    → Correct y q
+    → Correct (frame n x) r
+    → Correct (frame n y) q
     → r ≡ q
 raw-independent x y n s m a t u b c r q
     small-x small-y parsed-x parsed-y fine-x fine-y correct-x correct-y =
-    exact x (facts s m a) r
+    exact (frame n x) (facts s m a) r
       (raw-profile x n s m a t b small-x parsed-x fine-x) correct-x
-    ∙ sym (exact y (facts s m a) q
+    ∙ sym (exact (frame n y) (facts s m a) q
       (raw-profile y n s m a u c small-y parsed-y fine-y) correct-y)
+
+-- ---- Wrong-number rejection, with arbitrary status facts and leaves
+
+pub cross-tree :
+    (requested actual s m a : Bool)
+    (title : Bytes) (body : Option Bytes)
+    → requested ≢ actual
+    → tree requested (profile actual s m a title body) ≡ none
+unfolding members row
+cross-tree true true s m a title body different =
+    absurd (different refl)
+cross-tree true false s m a title body different = refl
+cross-tree false true s m a title body different = refl
+cross-tree false false s m a title body different =
+    absurd (different refl)
+
+-- No size or UTF-8 hypothesis is needed to rule out success.
+
+pub reject-cross :
+    (raw : Bytes) (requested actual s m a : Bool)
+    (title : Bytes) (body : Option Bytes)
+    → requested ≢ actual
+    → read 128 raw ≡ some (profile actual s m a title body)
+    → Correct (frame requested raw) none
+unfolding Correct Document
+reject-cross raw requested actual s m a title body different parsed =
+    λ packet accepted.
+      let doc = unframe requested raw packet accepted in
+      let same : profile actual s m a title body ≡ doc.0 =
+        some-injective (profile actual s m a title body) doc.0
+          (sym parsed ∙ doc.2) in
+      let impossible : none ≡ some packet =
+        sym (cross-tree requested actual s m a title body different)
+        ∙ ap (tree requested) same
+        ∙ doc.4 in
+      none-ne-some packet impossible
+
+pub wrong-number :
+    (raw : Bytes) (requested actual s m a : Bool)
+    (title : Bytes) (body : Option Bytes)
+    (result : Option Bytes)
+    → requested ≢ actual
+    → read 128 raw ≡ some (profile actual s m a title body)
+    → Correct (frame requested raw) result
+    → result ≡ none
+wrong-number raw requested actual s m a title body result
+    different parsed correct =
+    rejection-exact (frame requested raw) result
+      (reject-cross raw requested actual s m a title body different parsed)
+      correct
+
+-- ---- Consequences for the relation used by main-guarantee
+
+pub exit-accepted :
+    (wire packet output : Bytes) (status : ℕ)
+    → Accept wire packet
+    → Exit status wire output
+    → (status ≡ 0) × (output ≡ packet)
+unfolding Correct
+exit-accepted wire packet output status accepted (inl (ok, produced)) =
+    (ok, some-injective output packet
+      (exact wire packet (some output) accepted produced))
+exit-accepted wire packet output status accepted
+    (inr (invalid, empty, denied)) =
+    absurd (denied packet accepted)
+
+pub exit-rejected :
+    (wire output : Bytes) (status : ℕ)
+    → Correct wire none
+    → Exit status wire output
+    → (status ≡ 2) × (output ≡ [])
+unfolding Correct
+exit-rejected wire output status denied (inl (ok, produced)) =
+    absurd (denied output produced)
+exit-rejected wire output status denied (inr (invalid, empty, refused)) =
+    (invalid, empty)

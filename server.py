@@ -63,10 +63,16 @@ def classify(raw, expected_number):
     return render(project(raw, expected_number))
 
 
-def profile_packet(raw):
-    # Original bounded file bytes. Never rewrite, reorder or filter keys first.
+def profile_packet(selector, raw):
+    # Pass the requested name verbatim, never a number inferred from the file.
+    # The fixed selector + LF header is outside the snapshot's byte budget.
     status = subprocess.run(
-        [str(ROOT / "pr-project")], input=raw, capture_output=True, timeout=4, env={}, check=False
+        [str(ROOT / "pr-project")],
+        input=selector.encode("ascii") + b"\n" + raw,
+        capture_output=True,
+        timeout=4,
+        env={},
+        check=False,
     )
     if status.returncode == 2 and not status.stdout and not status.stderr:
         raise ValueError("unsupported record")
@@ -102,17 +108,11 @@ def call(args, *, profile=False):
         filename, number = CASES[selector]
         with (ROOT / filename).open("rb") as src:
             raw = src.read(CAP + 1)
-        record = decode(raw)
         if profile:
-            # Separate trusted selector binding: the projector admits either number.
-            if (
-                not isinstance(record, dict)
-                or type(record.get("number")) is not int
-                or record["number"] != number
-            ):
-                raise ValueError("number")
-            return render(profile_packet(raw))
-        return classify(record, number)
+            if len(raw) > CAP:
+                raise ValueError("size")
+            return render(profile_packet(selector, raw))
+        return classify(decode(raw), number)
     except (KeyError, ValueError):
         return text("unavailable", True)
 

@@ -21,20 +21,67 @@ FAULTS = {
     "P2": (
         [TITLE, (SPEC, "(state b.1)", "(state e.1)")],
         (
-            "expected type `tree (profile n s m a title body)",
+            "expected type `tree n (profile n s m a title body) ≡ some (facts s m a)`",
             "project/proofs/Profile.antt:",
             # Distinct final packet obligations; review again if the proof moves.
-            "--> project/proofs/Witnesses.antt:81:6",  # original-packet
-            "--> project/proofs/Witnesses.antt:93:6",  # changed-packet
+            "--> project/proofs/Witnesses.antt:105:8",  # original-packet
+            "--> project/proofs/Witnesses.antt:119:8",  # changed-packet
+            "--> project/proofs/Witnesses.antt:130:8",  # fourteen-packet
         ),
     ),
     "P3": (
         [(SRC, "if items.len() != 6 {", "if items.len() < 6 {")],
-        ("error: `fields` has goals", "project/src/main.rt:", "goal returns,", "specs.fields items.now"),
+        (
+            "error: `fields` has goals",
+            "project/src/main.rt:",
+            "goal returns,",
+            "specs.fields eight items.now",
+        ),
     ),
     "P4": (
         [(SRC, "if input.len() > 65536 {", "if input.len() >= 65536 {")],
-        ("error: `answer` has goals", "project/src/main.rt:", "goal returns-then-len-ge65536"),
+        ("error: `document` has goals", "project/src/main.rt:", "goal returns-then-len-ge65536"),
+    ),
+    "P5": (
+        [(SRC, "return document(true, raw);", "return document(false, raw);")],
+        (
+            "error: `answer` has goals",
+            "project/src/main.rt:",
+            "goal returns-then-equal_bytes,",
+            "specs.Correct input.now result",
+        ),
+    ),
+    "P6": (
+        [
+            (
+                SRC,
+                'return same_text(s, "14");',
+                'if same_text(s, "8") { return true; }\n            return same_text(s, "14");',
+            ),
+            (
+                SPEC,
+                '(same_text n.text (bytes "14"))',
+                '(same_text n.text (bytes "8") || same_text n.text (bytes "14"))',
+            ),
+        ],
+        (
+            "error:",
+            "project/proofs/Profile.antt:",
+            "cross-tree false true",
+            "expected type `tree false (profile true s m a title body) ≡ none`",
+        ),
+    ),
+    "P7": (
+        [(path, r'"awesome-8\n"', '"awesome-8 "') for path in (SRC, SPEC)],
+        (
+            "error:",
+            "--> project/proofs/Witnesses.antt:98:5",
+            "--> project/proofs/Witnesses.antt:111:5",
+            "--> project/proofs/Witnesses.antt:144:5",
+            "framed true original",
+            "framed true changed",
+            "reject-cross fourteen true false",
+        ),
     ),
 }
 
@@ -72,7 +119,7 @@ def exercise():
                         s[:180]
                         for s in output.splitlines()
                         if s.lstrip().startswith(("error:", "-->", "goal "))
-                    ][:5],
+                    ][:8],
                 },
                 ensure_ascii=False,
             ),

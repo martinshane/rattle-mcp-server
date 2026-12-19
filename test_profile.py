@@ -2,6 +2,7 @@
 
 import io
 import json
+import subprocess
 import tempfile
 import unittest
 from pathlib import Path
@@ -25,6 +26,43 @@ def request():
 
 
 class ProfileAdapter(unittest.TestCase):
+    def test_forward_selector_and_original_file_without_decoding(self):
+        # Check the boundary, not the result of a second implementation of JSON.
+        with (
+            tempfile.TemporaryDirectory() as td,
+            patch.object(server, "ROOT", Path(td)),
+            patch.object(server, "decode", side_effect=AssertionError("Python read the JSON")),
+            patch.object(server, "project", side_effect=AssertionError("Python projected")),
+            patch.object(server, "render", side_effect=AssertionError("renderer after rejection")),
+            patch.object(server.subprocess, "run") as child,
+        ):
+            child.return_value = subprocess.CompletedProcess([], 2, stdout=b"", stderr=b"")
+            for key, other in (("awesome-8", "rattle-14"), ("rattle-14", "awesome-8")):
+                fixture = Path(td) / (key + ".json")
+                for raw in (
+                    Path(key + ".json").read_bytes(),
+                    Path(other + ".json").read_bytes(),
+                    b"\xff{",
+                    b" " * 65536,
+                    b" " * 65537,
+                ):
+                    with self.subTest(key=key, size=len(raw)):
+                        fixture.write_bytes(raw)
+                        child.reset_mock()
+                        got = server.call({"snapshot": key}, profile=True)
+                        self.assertEqual(got, server.text("unavailable", True))
+                        if len(raw) > 65536:
+                            child.assert_not_called()
+                        else:
+                            child.assert_called_once_with(
+                                [str(Path(td) / "pr-project")],
+                                input=key.encode("ascii") + b"\n" + raw,
+                                capture_output=True,
+                                timeout=4,
+                                env={},
+                                check=False,
+                            )
+
     def test_projector_timeout_discards_partial_output(self):
         with (
             tempfile.TemporaryDirectory() as td,
@@ -52,6 +90,7 @@ class ProfileAdapter(unittest.TestCase):
 
     def test_original_input_and_strict_output(self):
         raw = b" \t" + Path("awesome-8.json").read_bytes().replace(b"closed", b"cl\\u006fsed")
+        framed = b"awesome-8\n" + raw
         with (
             tempfile.TemporaryDirectory() as td,
             patch.object(server, "ROOT", Path(td)),
@@ -81,7 +120,7 @@ class ProfileAdapter(unittest.TestCase):
             ]:
                 child.write_text(
                     "#!/usr/bin/python3\nimport sys\n"
-                    + f"if sys.stdin.buffer.read()!={raw!r}: sys.exit(3)\nsys.stdout.buffer.write({reply!r})\nsys.stderr.buffer.write({err!r})\nsys.exit({code})\n"
+                    + f"if sys.stdin.buffer.read()!={framed!r}: sys.exit(3)\nsys.stdout.buffer.write({reply!r})\nsys.stderr.buffer.write({err!r})\nsys.exit({code})\n"
                 )
                 child.chmod(0o700)
                 got = request()
@@ -93,4 +132,5 @@ class ProfileAdapter(unittest.TestCase):
                     self.assertEqual(got["error"]["code"], -32603)
             child.unlink()
             fixture.write_bytes(Path("rattle-14.json").read_bytes())
-            self.assertEqual(request()["result"], server.text("unavailable", True))
+            # A wrong record cannot hide an absent projector behind a Python check.
+            self.assertEqual(request(), server.error(-32603, 1))

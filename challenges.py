@@ -123,6 +123,9 @@ async def run(image, *, profile=False):
         reordered = json.dumps(dict(reversed(list(doc.items())))).encode()
         assert await ask({**original, key: reordered}) == (expected if profile else baseline)
     print("swapped numbers: rejected; reordered keys:", "rejected" if profile else "accepted")
+    exchanged = {"awesome-8": original["rattle-14"], "rattle-14": original["awesome-8"]}
+    assert await ask(exchanged) == [failed, failed]
+    print("exchanged whole snapshots: both refused")
     for key, data in original.items():
         assert (BASE / (key + ".json")).read_bytes() == data
 

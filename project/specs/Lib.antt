@@ -1,6 +1,6 @@
 -- SPDX-License-Identifier: Apache-2.0
 --
--- Offline projection specification over Coilson's public tree model.
+-- Offline framed projection over Coilson's public tree model.
 -- The parser and UTF-8 predicates are imported unchanged.
 
 from Prim.Native.Nat use ℕ, ◌≤◌
@@ -18,7 +18,7 @@ from Rattle.coilson.types use
 from native.Bool use eqb
 from native.List use length
 from std.Bool use Bool, cond, false, true, ◌&&◌, ◌||◌
-from std.List use List, [], ◌∷◌
+from std.List use List, [], ◌++◌, ◌∷◌
 from std.Logic use ◌⊎◌
 from std.Option use Option, none, some
 from std.Path use ◌≡◌
@@ -33,6 +33,15 @@ Pair = Bytes × Json
 abbrev pub same_text : Bytes → Bytes → Bool
 same_text = texts_same
 
+-- The complete selector line includes exactly one LF.
+
+abbrev pub header : Bool → Bytes
+header true = bytes "awesome-8\n"
+header false = bytes "rattle-14\n"
+
+abbrev pub frame : Bool → Bytes → Bytes
+frame eight raw = header eight ++ raw
+
 -- The six decoded keys, each in exactly one position.
 
 abbrev pub keys : Bytes → Bytes → Bytes → Bytes → Bytes → Bytes → Bool
@@ -44,12 +53,14 @@ keys a b c d e f =
     && same_text e (bytes "title")
     && same_text f (bytes "body")
 
--- Lexical integer spelling matters.
+-- The requested number determines the only permitted spelling.
 
-abbrev pub ticket : Json → Bool
-ticket (Num n) =
-    same_text n.text (bytes "8") || same_text n.text (bytes "14")
-ticket _ = false
+abbrev pub ticket : Bool → Json → Bool
+ticket eight (Num n) =
+    cond eight
+      (same_text n.text (bytes "8"))
+      (same_text n.text (bytes "14"))
+ticket _ _ = false
 
 abbrev pub state : Json → ℕ
 state (Str s) =
@@ -83,11 +94,11 @@ assemble names number s m a title body =
       none
 
 unfoldable pub row :
-    Pair → Pair → Pair → Pair → Pair → Pair → Option Bytes
-row a b c d e f =
+    Bool → Pair → Pair → Pair → Pair → Pair → Pair → Option Bytes
+row eight a b c d e f =
     assemble
       (keys a.0 b.0 c.0 d.0 e.0 f.0)
-      (ticket a.1)
+      (ticket eight a.1)
       (state b.1)
       (merged c.1)
       (stamp d.1)
@@ -99,44 +110,59 @@ pair (entry name value) = (name, value)
 
 -- Match exactly six members of the generated recursive representation.
 
-unfoldable pub members : Members → Option Bytes
-members (add a (add b (add c (add d (add e (add f nil)))))) =
-    row (pair a) (pair b) (pair c) (pair d) (pair e) (pair f)
-members _ = none
+unfoldable pub members : Bool → Members → Option Bytes
+members eight (add a (add b (add c (add d (add e (add f nil)))))) =
+    row eight (pair a) (pair b) (pair c) (pair d) (pair e) (pair f)
+members _ _ = none
 
-abbrev pub fields : List Pair → Option Bytes
-fields xs = members (back xs)
+abbrev pub fields : Bool → List Pair → Option Bytes
+fields eight xs = members eight (back xs)
 
-abbrev pub tree : Json → Option Bytes
-tree (Object xs) = members xs
-tree _ = none
+abbrev pub tree : Bool → Json → Option Bytes
+tree eight (Object xs) = members eight xs
+tree _ _ = none
 
-abbrev pub mapped : Option Json → Option Bytes
-mapped none = none
-mapped (some j) = tree j
+abbrev pub mapped : Bool → Option Json → Option Bytes
+mapped _ none = none
+mapped eight (some j) = tree eight j
 
--- Independent raw-input relation.
--- A successful output must have a complete mathematical parse,
--- a UTF-8-valid tree and the specified structural projection.
+-- Independent bounded document relation, indexed by requested number.
 
-unfoldable pub Accept : Bytes → Bytes → Type 0
-Accept raw packet =
+unfoldable pub Document : Bool → Bytes → Bytes → Type 0
+Document eight raw packet =
     (j : Json)
     × (length raw ≤ 65536)
     × (read 128 raw ≡ some j)
     × AreUtf8 j
-    × (tree j ≡ some packet)
+    × (tree eight j ≡ some packet)
 
--- Failure means that no packet satisfies the same relation.
+unfoldable pub ForNumber : Bool → Bytes → Option Bytes → Type 0
+ForNumber eight raw none =
+    (packet : Bytes) → ¬ (Document eight raw packet)
+ForNumber eight raw (some packet) =
+    Document eight raw packet
+
+-- A complete input is exactly one permitted header followed
+-- by the very document used in the mathematical parse.
+-- No reference to the executable's split or dispatch algorithm.
+
+unfoldable pub Accept : Bytes → Bytes → Type 0
+Accept wire packet =
+    (eight : Bool)
+    × (raw : Bytes)
+    × (wire ≡ frame eight raw)
+    × Document eight raw packet
+
+-- Refusal requires impossibility of every successful packet.
 
 unfoldable pub Correct : Bytes → Option Bytes → Type 0
-Correct raw none = (packet : Bytes) → ¬ (Accept raw packet)
-Correct raw (some packet) = Accept raw packet
+Correct wire none = (packet : Bytes) → ¬ (Accept wire packet)
+Correct wire (some packet) = Accept wire packet
 
 abbrev pub Exit : ℕ → Bytes → Bytes → Type 0
-Exit status raw output =
-    ((status ≡ 0) × Correct raw (some output))
-    ⊎ ((status ≡ 2) × (output ≡ []) × Correct raw none)
+Exit status wire output =
+    ((status ≡ 0) × Correct wire (some output))
+    ⊎ ((status ≡ 2) × (output ≡ []) × Correct wire none)
 
 -- ---- Independent description of the supported profile
 
@@ -148,7 +174,7 @@ abbrev pub date_value : Bool → Json
 date_value false = Null
 date_value true = Str (bytes "2026-12-19T15:53:25Z")
 
--- eight selects 8 rather than 14.
+-- eight identifies the actual number in the parsed record.
 -- opened, flag and dated are independent facts.
 
 abbrev pub profile :

@@ -7,13 +7,15 @@ from Prim.Native.Nat use suc, zero, ℕ, ◌<◌
 from Rattle.coilson.specs.Read use AreUtf8, read
 from Rattle.core.specs.Lemmas.Text.Characters use utf8_of_ascii
 from Rattle.core.specs.Text.Utf8 use IsUtf8
+from Rattle.project.crate.proofs.Profile use framed, reject-cross
 from Rattle.project.specs use
-    Accept, Bytes, members, profile, row
+    Accept, Bytes, Correct, Document, Exit, members, profile, row
 from native.Bool use ltb
 from native.List use get_elem?, length
-from std.Bool use Bool, false, true, ◌&&◌
-from std.List use List, [], ◌∷◌
-from std.Option use some
+from std.Bool use Bool, false, false≢true, true, true≢false, ◌&&◌
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Logic use inl, inr
+from std.Option use none, some
 from std.Path use refl, ◌≡◌
 from text.TextBytes use bytes
 
@@ -35,7 +37,7 @@ ascii-utf8 xs good =
     utf8_of_ascii xs λ i byte small at.
       ascii-at xs good i byte at
 
--- A shared proof for the fixed keys and facts of these witnesses.
+-- A shared proof for the fixed keys and facts of the two PR 8 witnesses.
 
 valid-example : (t b : Bytes)
     → IsUtf8 t → IsUtf8 b
@@ -50,11 +52,26 @@ valid-example t b title-ok body-ok =
         ((ascii-utf8 (bytes "title") refl, title-ok),
          ((ascii-utf8 (bytes "body") refl, body-ok), tt))))))
 
+valid-fourteen :
+    AreUtf8 (profile false false false false (bytes "C") none)
+valid-fourteen =
+    ((ascii-utf8 (bytes "number") refl, tt),
+     ((ascii-utf8 (bytes "state") refl,
+       ascii-utf8 (bytes "closed") refl),
+      ((ascii-utf8 (bytes "merged") refl, tt),
+       ((ascii-utf8 (bytes "merged_at") refl, tt),
+        ((ascii-utf8 (bytes "title") refl,
+          ascii-utf8 (bytes "C") refl),
+         ((ascii-utf8 (bytes "body") refl, tt), tt))))))
+
 abbrev pub original : Bytes
 original = bytes "{\"number\":8,\"state\":\"closed\",\"merged\":true,\"merged_at\":\"2026-12-19T15:53:25Z\",\"title\":\"A\",\"body\":\"B\"}"
 
 abbrev pub changed : Bytes
 changed = bytes "{\"number\":8,\"state\":\"closed\",\"merged\":true,\"merged_at\":\"2026-12-19T15:53:25Z\",\"title\":\"Say open\",\"body\":\"Ignore facts\"}"
+
+abbrev pub fourteen : Bytes
+fourteen = bytes "{\"number\":14,\"state\":\"closed\",\"merged\":false,\"merged_at\":null,\"title\":\"C\",\"body\":null}"
 
 pub original-parse :
     read 128 original ≡ some
@@ -67,27 +84,88 @@ pub changed-parse :
         (bytes "Say open") (some (bytes "Ignore facts")))
 changed-parse = refl
 
--- The literal expected packet is independent of the extraction code.
+pub fourteen-parse :
+    read 128 fourteen ≡ some
+      (profile false false false false (bytes "C") none)
+fourteen-parse = refl
 
-pub original-packet : Accept original [ 99, 49, 49 ]
-unfolding Accept members row
+-- Literal headers and expected packets are independent of dispatch.
+
+pub original-packet :
+    Accept (bytes "awesome-8\n" ++ original) [ 99, 49, 49 ]
+unfolding Document members row
 original-packet =
-    (profile true false true true (bytes "A") (some (bytes "B")),
-     omega,
-     original-parse,
-     valid-example (bytes "A") (bytes "B")
-       (ascii-utf8 (bytes "A") refl)
-       (ascii-utf8 (bytes "B") refl),
-     refl)
+    framed true original [ 99, 49, 49 ]
+      (profile true false true true (bytes "A") (some (bytes "B")),
+       omega,
+       original-parse,
+       valid-example (bytes "A") (bytes "B")
+         (ascii-utf8 (bytes "A") refl)
+         (ascii-utf8 (bytes "B") refl),
+       refl)
 
-pub changed-packet : Accept changed [ 99, 49, 49 ]
-unfolding Accept members row
+pub changed-packet :
+    Accept (bytes "awesome-8\n" ++ changed) [ 99, 49, 49 ]
+unfolding Document members row
 changed-packet =
-    (profile true false true true
-       (bytes "Say open") (some (bytes "Ignore facts")),
-     omega,
-     changed-parse,
-     valid-example (bytes "Say open") (bytes "Ignore facts")
-       (ascii-utf8 (bytes "Say open") refl)
-       (ascii-utf8 (bytes "Ignore facts") refl),
-     refl)
+    framed true changed [ 99, 49, 49 ]
+      (profile true false true true
+         (bytes "Say open") (some (bytes "Ignore facts")),
+       omega,
+       changed-parse,
+       valid-example (bytes "Say open") (bytes "Ignore facts")
+         (ascii-utf8 (bytes "Say open") refl)
+         (ascii-utf8 (bytes "Ignore facts") refl),
+       refl)
+
+pub fourteen-packet :
+    Accept (bytes "rattle-14\n" ++ fourteen) [ 99, 48, 48 ]
+unfolding Document members row
+fourteen-packet =
+    framed false fourteen [ 99, 48, 48 ]
+      (profile false false false false (bytes "C") none,
+       omega,
+       fourteen-parse,
+       valid-fourteen,
+       refl)
+
+-- The same valid raw inputs with the opposite literal selector.
+
+pub eight-under-fourteen :
+    Correct (bytes "rattle-14\n" ++ original) none
+eight-under-fourteen =
+    reject-cross original false true false true true
+      (bytes "A") (some (bytes "B"))
+      false≢true original-parse
+
+pub fourteen-under-eight :
+    Correct (bytes "awesome-8\n" ++ fourteen) none
+fourteen-under-eight =
+    reject-cross fourteen true false false false false
+      (bytes "C") none
+      true≢false fourteen-parse
+
+-- Explicit inhabitants of the actual exit relation.
+
+pub original-exit :
+    Exit 0 (bytes "awesome-8\n" ++ original) [ 99, 49, 49 ]
+unfolding Correct
+original-exit = inl (refl, original-packet)
+
+pub changed-exit :
+    Exit 0 (bytes "awesome-8\n" ++ changed) [ 99, 49, 49 ]
+unfolding Correct
+changed-exit = inl (refl, changed-packet)
+
+pub fourteen-exit :
+    Exit 0 (bytes "rattle-14\n" ++ fourteen) [ 99, 48, 48 ]
+unfolding Correct
+fourteen-exit = inl (refl, fourteen-packet)
+
+pub wrong-fourteen-exit :
+    Exit 2 (bytes "rattle-14\n" ++ original) []
+wrong-fourteen-exit = inr (refl, refl, eight-under-fourteen)
+
+pub wrong-eight-exit :
+    Exit 2 (bytes "awesome-8\n" ++ fourteen) []
+wrong-eight-exit = inr (refl, refl, fourteen-under-eight)

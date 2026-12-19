@@ -16,19 +16,31 @@ from Rattle.coilson.specs.Equal use texts_same
 from Rattle.coilson.specs.Read use AreUtf8, Gives, read
 from Rattle.coilson.types use Null, tree-Json as Json
 from Rattle.core.specs.Lemmas.Auto use auto, with_elements
-from Rattle.core.specs.Lemmas.Text.Pattern use text_eq-eq
+from Rattle.core.specs.Lemmas.Text.Pattern use same_bytes, text_eq-eq
 from Rattle.core.specs.Traits.Cmp use text_eq
 use Rattle.project.crate.needs {𝓁} as needs
+from Rattle.project.crate.proofs.Profile use
+    bad-header, short-wire, via-eight, via-fourteen
 from Rattle.project.specs use
-    Accept, Bytes, Correct, Pair, fields, mapped, members, row, tree
+    Bytes, Document, ForNumber, Pair, fields, mapped, members, row, tree
 from Rattle.std.specs.Lemmas.Claims use only_own
 from native.List use get_or, length
+from std.Bool use Bool
 from std.List use List, [], ◌∷◌
 from std.Logic use ◌≢◌
 from std.Option use Option, none, some
 from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
 
 pub ruleset default_tactic = (auto)
+
+-- ---- Exact byte equality and framed dispatch
+
+pub equal_bytes-returns : needs.equal_bytes-returns-goal
+equal_bytes-returns known =
+    grind_qf (same_bytes known.args.a.now known.args.b.now)
+
+pub ruleset answer-default_tactic =
+    (auto, short-wire, bad-header, via-eight, via-fourteen)
 
 -- ---- The comparison used by Rattle's &str
 
@@ -46,8 +58,8 @@ same_text-returns known =
 
 -- ---- Exactly six ordinary pairs correspond to six generated members
 
-pub six : (xs : List Pair) → length xs ≡ 6 →
-    fields xs ≡ row
+pub six : (eight : Bool) (xs : List Pair) → length xs ≡ 6 →
+    fields eight xs ≡ row eight
       (get_or xs 0 ([], Null))
       (get_or xs 1 ([], Null))
       (get_or xs 2 ([], Null))
@@ -55,25 +67,26 @@ pub six : (xs : List Pair) → length xs ≡ 6 →
       (get_or xs 4 ([], Null))
       (get_or xs 5 ([], Null))
 unfolding members
-six [] h = absurd omega
-six [ _ ] h = absurd omega
-six [ _, _ ] h = absurd omega
-six [ _, _, _ ] h = absurd omega
-six [ _, _, _, _ ] h = absurd omega
-six [ _, _, _, _, _ ] h = absurd omega
-six [ _, _, _, _, _, _ ] h = refl
-six (_ ∷ _ ∷ _ ∷ _ ∷ _ ∷ _ ∷ _ ∷ _) h = absurd omega
+six n [] h = absurd omega
+six n [ _ ] h = absurd omega
+six n [ _, _ ] h = absurd omega
+six n [ _, _, _ ] h = absurd omega
+six n [ _, _, _, _ ] h = absurd omega
+six n [ _, _, _, _, _ ] h = absurd omega
+six n [ _, _, _, _, _, _ ] h = refl
+six n (_ ∷ _ ∷ _ ∷ _ ∷ _ ∷ _ ∷ _ ∷ _) h = absurd omega
 
-pub other-count : (xs : List Pair) → length xs ≢ 6 → fields xs ≡ none
+pub other-count : (eight : Bool) (xs : List Pair)
+    → length xs ≢ 6 → fields eight xs ≡ none
 unfolding members
-other-count [] h = refl
-other-count [ _ ] h = refl
-other-count [ _, _ ] h = refl
-other-count [ _, _, _ ] h = refl
-other-count [ _, _, _, _ ] h = refl
-other-count [ _, _, _, _, _ ] h = refl
-other-count [ _, _, _, _, _, _ ] h = absurd (h refl)
-other-count (_ ∷ _ ∷ _ ∷ _ ∷ _ ∷ _ ∷ _ ∷ _) h = refl
+other-count n [] h = refl
+other-count n [ _ ] h = refl
+other-count n [ _, _ ] h = refl
+other-count n [ _, _, _ ] h = refl
+other-count n [ _, _, _, _ ] h = refl
+other-count n [ _, _, _, _, _ ] h = refl
+other-count n [ _, _, _, _, _, _ ] h = absurd (h refl)
+other-count n (_ ∷ _ ∷ _ ∷ _ ∷ _ ∷ _ ∷ _ ∷ _) h = refl
 
 pub ruleset fields-default_tactic =
     (with_elements, six, other-count)
@@ -84,48 +97,51 @@ row-returns known = grind_qf
 
 -- ---- Composition with the reader's actual contract
 
-pub too-large : (raw : Bytes)
+pub too-large : (eight : Bool) (raw : Bytes)
     → 65536 < length raw
-    → Correct raw none
-unfolding Correct Accept
-too-large raw large packet (j, small, parsed, valid, projected) =
+    → ForNumber eight raw none
+unfolding ForNumber Document
+too-large eight raw large packet (j, small, parsed, valid, projected) =
     absurd (omega only (large, small))
 
-pub parsed-answer : (raw : Bytes) (j : Json) (out : Option Bytes)
+pub parsed-answer :
+    (eight : Bool) (raw : Bytes) (j : Json) (out : Option Bytes)
     → length raw ≤ 65536
     → read 128 raw ≡ some j
     → AreUtf8 j
-    → tree j ≡ out
-    → Correct raw out
-unfolding Correct Accept
-parsed-answer raw j none small parsed valid absent = λ packet witness.
+    → tree eight j ≡ out
+    → ForNumber eight raw out
+unfolding ForNumber Document
+parsed-answer eight raw j none small parsed valid absent = λ packet witness.
     let found : read 128 raw ≡ some witness.0 = witness.2 in
     let same : j ≡ witness.0 = cc only (parsed, found) in
     let impossible : none ≡ some packet =
-      sym absent ∙ ap tree same ∙ witness.4 in
+      sym absent ∙ ap (tree eight) same ∙ witness.4 in
     cc only impossible
-parsed-answer raw j (some packet) small parsed valid projected =
+parsed-answer eight raw j (some packet) small parsed valid projected =
     (j, small, parsed, valid, projected)
 
-pub reader-correct : (raw : Bytes) (parsed : Option Json)
+pub reader-correct :
+    (eight : Bool) (raw : Bytes) (parsed : Option Json)
     → length raw ≤ 65536
     → Gives AreUtf8 (read 128 raw) parsed
-    → Correct raw (mapped parsed)
-unfolding Correct Accept
-reader-correct raw none small refused = λ packet witness.
+    → ForNumber eight raw (mapped eight parsed)
+unfolding ForNumber Document
+reader-correct eight raw none small refused = λ packet witness.
     refused witness.0 witness.2 witness.3
-reader-correct raw (some j) small got =
-    parsed-answer raw j (tree j) small got.0 got.1 refl
+reader-correct eight raw (some j) small got =
+    parsed-answer eight raw j (tree eight j) small got.0 got.1 refl
 
-pub ruleset answer-default_tactic = (auto, too-large)
+pub ruleset document-default_tactic = (auto, too-large)
 
-pub answer-returns : needs.answer-returns-goal
-answer-returns known =
+pub document-returns : needs.document-returns-goal
+document-returns known =
+    let eight = known.args.eight in
     let raw = known.args.input.now in
     let parsed = known.read-parsed.result in
     let small : length raw ≤ 65536 = omega in
-    subst (Correct raw) (sym known.convert.ensures.value)
-      (reader-correct raw parsed small known.read-parsed.ensures.value)
+    subst (ForNumber eight raw) (sym known.convert.ensures.value)
+      (reader-correct eight raw parsed small known.read-parsed.ensures.value)
 
 -- ---- Executable I/O history
 
