@@ -15,6 +15,7 @@ from Rattle.coilson.types use
     tree-Json-Object-pair-list-cons as add,
     tree-Json-Object-pair-list-nil as nil,
     tree-Json-Object-pair-make as entry
+from RattleOwnership.References use RefValue
 from native.Bool use eqb
 from native.List use length
 from std.Bool use Bool, cond, false, true, ◌&&◌, ◌||◌
@@ -42,16 +43,50 @@ header false = bytes "rattle-14\n"
 abbrev pub frame : Bool → Bytes → Bytes
 frame eight raw = header eight ++ raw
 
--- The six decoded keys, each in exactly one position.
+-- ---- Mathematical decoded-name lookup
 
-abbrev pub keys : Bytes → Bytes → Bytes → Bytes → Bytes → Bytes → Bool
-keys a b c d e f =
-    same_text a (bytes "number")
-    && same_text b (bytes "state")
-    && same_text c (bytes "merged")
-    && same_text d (bytes "merged_at")
-    && same_text e (bytes "title")
-    && same_text f (bytes "body")
+-- Retain every matching value, preserving multiplicity.
+
+abbrev pub keep : Bool → Json → List Json → List Json
+keep false _ xs = xs
+keep true value xs = value ∷ xs
+
+abbrev pub values : Bytes → List Pair → List Json
+values key [] = []
+values key (p ∷ xs) =
+    keep (same_text p.0 key) p.1 (values key xs)
+
+-- Missing and multiple matches both have no unique value.
+
+abbrev pub Search : Type 0
+Search = Bool × Option Json
+
+abbrev pub summary : List Json → Search
+summary [] = (false, none)
+summary [ j ] = (true, some j)
+summary (_ ∷ _ ∷ _) = (true, none)
+
+abbrev pub lookup : Bytes → List Pair → Option Json
+lookup key xs = (summary (values key xs)).1
+
+-- ---- Model of the bounded implementation's accumulator
+
+abbrev pub seen : Option (RefValue Json) → Option Json
+seen none = none
+seen (some it) = some it.now
+
+abbrev pub view : (Bool × Option (RefValue Json)) → Search
+view it = (it.0, seen it.1)
+
+abbrev pub update : Bool → Json → Search → Search
+update hit value prior =
+    cond hit (true, cond prior.0 none (some value)) prior
+
+unfoldable pub visit : Bytes → Pair → Search → Search
+visit key item prior =
+    update (same_text item.0 key) item.1 prior
+
+-- ---- Fields in canonical role order
 
 -- The requested number determines the only permitted spelling.
 
@@ -94,29 +129,61 @@ assemble names number s m a title body =
       none
 
 unfoldable pub row :
-    Bool → Pair → Pair → Pair → Pair → Pair → Pair → Option Bytes
+    Bool → Json → Json → Json → Json → Json → Json → Option Bytes
 row eight a b c d e f =
-    assemble
-      (keys a.0 b.0 c.0 d.0 e.0 f.0)
-      (ticket eight a.1)
-      (state b.1)
-      (merged c.1)
-      (stamp d.1)
-      (free e.1 false)
-      (free f.1 true)
+    assemble true
+      (ticket eight a)
+      (state b)
+      (merged c)
+      (stamp d)
+      (free e false)
+      (free f true)
+
+-- Only six successful unique lookups reach row.
+
+abbrev pub collect :
+    Bool → Option Json → Option Json → Option Json →
+    Option Json → Option Json → Option Json → Option Bytes
+collect _ none _ _ _ _ _ = none
+collect _ (some _) none _ _ _ _ = none
+collect _ (some _) (some _) none _ _ _ = none
+collect _ (some _) (some _) (some _) none _ _ = none
+collect _ (some _) (some _) (some _) (some _) none _ = none
+collect _ (some _) (some _) (some _) (some _) (some _) none = none
+collect eight (some a) (some b) (some c) (some d) (some e) (some f) =
+    row eight a b c d e f
+
+abbrev pub by-name : Bool → List Pair → Option Bytes
+by-name eight xs =
+    collect eight
+      (lookup (bytes "number") xs)
+      (lookup (bytes "state") xs)
+      (lookup (bytes "merged") xs)
+      (lookup (bytes "merged_at") xs)
+      (lookup (bytes "title") xs)
+      (lookup (bytes "body") xs)
+
+abbrev pub checked : Bool → List Pair → Option Bytes
+checked eight xs =
+    cond (eqb (length xs) 6) (by-name eight xs) none
+
+-- ---- Coilson's generated recursive object representation
 
 abbrev pub pair : Member → Pair
 pair (entry name value) = (name, value)
 
--- Match exactly six members of the generated recursive representation.
+abbrev pub pairs : Members → List Pair
+pairs nil = []
+pairs (add p rest) = pair p ∷ pairs rest
 
 unfoldable pub members : Bool → Members → Option Bytes
-members eight (add a (add b (add c (add d (add e (add f nil)))))) =
-    row eight (pair a) (pair b) (pair c) (pair d) (pair e) (pair f)
-members _ _ = none
+members eight xs = checked eight (pairs xs)
 
 abbrev pub fields : Bool → List Pair → Option Bytes
 fields eight xs = members eight (back xs)
+
+abbrev pub as_object : List Pair → Json
+as_object xs = Object (back xs)
 
 abbrev pub tree : Bool → Json → Option Bytes
 tree eight (Object xs) = members eight xs
@@ -144,7 +211,6 @@ ForNumber eight raw (some packet) =
 
 -- A complete input is exactly one permitted header followed
 -- by the very document used in the mathematical parse.
--- No reference to the executable's split or dispatch algorithm.
 
 unfoldable pub Accept : Bytes → Bytes → Type 0
 Accept wire packet =
@@ -152,8 +218,6 @@ Accept wire packet =
     × (raw : Bytes)
     × (wire ≡ frame eight raw)
     × Document eight raw packet
-
--- Refusal requires impossibility of every successful packet.
 
 unfoldable pub Correct : Bytes → Option Bytes → Type 0
 Correct wire none = (packet : Bytes) → ¬ (Accept wire packet)
@@ -174,13 +238,13 @@ abbrev pub date_value : Bool → Json
 date_value false = Null
 date_value true = Str (bytes "2026-12-19T15:53:25Z")
 
--- eight identifies the actual number in the parsed record.
--- opened, flag and dated are independent facts.
+-- A reference list of the six required decoded members.
+-- Permutations of this list describe all supported orders.
 
-abbrev pub profile :
-    Bool → Bool → Bool → Bool → Bytes → Option Bytes → Json
-profile eight opened flag dated title body =
-    Object (back [
+abbrev pub canonical :
+    Bool → Bool → Bool → Bool → Bytes → Option Bytes → List Pair
+canonical eight opened flag dated title body =
+    [
       (bytes "number", Num (record {
          text = cond eight (bytes "8") (bytes "14")
       })),
@@ -189,7 +253,12 @@ profile eight opened flag dated title body =
       (bytes "merged_at", date_value dated),
       (bytes "title", Str title),
       (bytes "body", body_value body)
-    ])
+    ]
+
+abbrev pub profile :
+    Bool → Bool → Bool → Bool → Bytes → Option Bytes → Json
+profile eight opened flag dated title body =
+    as_object (canonical eight opened flag dated title body)
 
 -- Expected packet, defined directly from the three facts.
 

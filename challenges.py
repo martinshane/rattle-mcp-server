@@ -119,10 +119,17 @@ async def run(image, *, profile=False):
         doc = json.loads(original[key])
         wrong = json.dumps({**doc, "number": number}).encode()
         assert await ask({**original, key: wrong}) == expected
-        # Reference mode allows reordering. Strict mode must not fall back.
         reordered = json.dumps(dict(reversed(list(doc.items())))).encode()
-        assert await ask({**original, key: reordered}) == (expected if profile else baseline)
-    print("swapped numbers: rejected; reordered keys:", "rejected" if profile else "accepted")
+        assert await ask({**original, key: reordered}) == baseline
+        # A harmless seventh field distinguishes the two modes even after reordering.
+        extended = reordered[:-1] + b',"draft":false}'
+        assert await ask({**original, key: extended}) == (expected if profile else baseline)
+        # Six members still present, but title occurs twice and body is absent.
+        duplicate = reordered.replace(b'"body":', b'"titl\\u0065":', 1)
+        assert duplicate != reordered
+        assert await ask({**original, key: duplicate}) == expected
+    print("swapped numbers and escaped duplicates: rejected; reordered keys: accepted")
+    print("seventh field:", "rejected" if profile else "accepted")
     exchanged = {"awesome-8": original["rattle-14"], "rattle-14": original["awesome-8"]}
     assert await ask(exchanged) == [failed, failed]
     print("exchanged whole snapshots: both refused")

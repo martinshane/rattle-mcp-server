@@ -10,6 +10,7 @@ mod proofs {𝓁} ⦃this_target : ThisTarget⦄ where
 mod Guarantee
 mod Profile
 mod Witnesses
+mod Orders
 
 from Prim.Native.Nat use ℕ, ◌<◌, ◌≤◌
 from Rattle.coilson.specs.Equal use texts_same
@@ -19,15 +20,16 @@ from Rattle.core.specs.Lemmas.Auto use auto, with_elements
 from Rattle.core.specs.Lemmas.Text.Pattern use same_bytes, text_eq-eq
 from Rattle.core.specs.Traits.Cmp use text_eq
 use Rattle.project.crate.needs {𝓁} as needs
+from Rattle.project.crate.proofs.Orders use
+    lookup-six, other-count, six, visit-rule
 from Rattle.project.crate.proofs.Profile use
     bad-header, short-wire, via-eight, via-fourteen
 from Rattle.project.specs use
-    Bytes, Document, ForNumber, Pair, fields, mapped, members, row, tree
+    Bytes, Document, ForNumber, mapped, row, tree
 from Rattle.std.specs.Lemmas.Claims use only_own
-from native.List use get_or, length
+from native.List use length
 from std.Bool use Bool
 from std.List use List, [], ◌∷◌
-from std.Logic use ◌≢◌
 from std.Option use Option, none, some
 from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
 
@@ -56,40 +58,19 @@ pub same_text-returns : needs.same_text-returns-goal
 same_text-returns known =
     grind_qf (texts-agree known.args.a.now known.args.b.now)
 
--- ---- Exactly six ordinary pairs correspond to six generated members
+-- ---- Bounded decoded-name lookup
 
-pub six : (eight : Bool) (xs : List Pair) → length xs ≡ 6 →
-    fields eight xs ≡ row eight
-      (get_or xs 0 ([], Null))
-      (get_or xs 1 ([], Null))
-      (get_or xs 2 ([], Null))
-      (get_or xs 3 ([], Null))
-      (get_or xs 4 ([], Null))
-      (get_or xs 5 ([], Null))
-unfolding members
-six n [] h = absurd omega
-six n [ _ ] h = absurd omega
-six n [ _, _ ] h = absurd omega
-six n [ _, _, _ ] h = absurd omega
-six n [ _, _, _, _ ] h = absurd omega
-six n [ _, _, _, _, _ ] h = absurd omega
-six n [ _, _, _, _, _, _ ] h = refl
-six n (_ ∷ _ ∷ _ ∷ _ ∷ _ ∷ _ ∷ _ ∷ _) h = absurd omega
+pub ruleset visit-default_tactic = (auto, visit-rule)
 
-pub other-count : (eight : Bool) (xs : List Pair)
-    → length xs ≢ 6 → fields eight xs ≡ none
-unfolding members
-other-count n [] h = refl
-other-count n [ _ ] h = refl
-other-count n [ _, _ ] h = refl
-other-count n [ _, _, _ ] h = refl
-other-count n [ _, _, _, _ ] h = refl
-other-count n [ _, _, _, _, _ ] h = refl
-other-count n [ _, _, _, _, _, _ ] h = absurd (h refl)
-other-count n (_ ∷ _ ∷ _ ∷ _ ∷ _ ∷ _ ∷ _ ∷ _) h = refl
+pub ruleset lookup-default_tactic = (with_elements)
+
+pub lookup-returns : needs.lookup-returns-goal
+lookup-returns known =
+    grind (with_elements,
+      lookup-six known.args.key.now known.args.items.now known.requires)
 
 pub ruleset fields-default_tactic =
-    (with_elements, six, other-count)
+    (auto, six, other-count)
 
 pub row-returns : needs.row-returns-goal
 unfolding row

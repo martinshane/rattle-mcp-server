@@ -6,6 +6,7 @@
 // JSON parsing is provided by Coilson.
 
 //! Project one selector-framed offline JSON document into three ASCII bytes.
+//! The six required decoded member names may occur in any order.
 //! No title, body, number or timestamp is written to stdout.
 //! Exit 0 on success, 2 outside the profile, 1 on I/O failure.
 //! The upstream reader buffers stdin before applying the size cap.
@@ -108,44 +109,98 @@ fn fields(eight: bool, items: &[(String, Json)]) -> Option<[u8; 3]>
 
     row(
         eight,
-        &items[0],
-        &items[1],
-        &items[2],
-        &items[3],
-        &items[4],
-        &items[5],
+        lookup("number", items),
+        lookup("state", items),
+        lookup("merged", items),
+        lookup("merged_at", items),
+        lookup("title", items),
+        lookup("body", items),
     )
+}
+
+/// The Boolean records whether any match has been seen.
+/// A second match permanently clears the unique value.
+#[total]
+fn visit<'a>(
+    key: &str,
+    item: &'a (String, Json),
+    prior: (bool, Option<&'a Json>),
+) -> (bool, Option<&'a Json>)
+    ensures {
+        specs.view result ≡
+          specs.visit key.now item.now (specs.view prior)
+    }
+{
+    if !same_text(item.0.as_str(), key) {
+        return prior;
+    }
+    if prior.0 {
+        return (true, None);
+    }
+    (true, Some(&item.1))
+}
+
+/// Exactly six visits. No allocation or input mutation.
+#[total]
+fn lookup<'a>(
+    key: &str,
+    items: &'a [(String, Json)],
+) -> Option<&'a Json>
+    requires { length items.now ≡ 6 }
+    ensures { specs.seen result ≡ specs.lookup key.now items.now }
+{
+    let f = visit(key, &items[5], (false, None));
+    let e = visit(key, &items[4], f);
+    let d = visit(key, &items[3], e);
+    let c = visit(key, &items[2], d);
+    let b = visit(key, &items[1], c);
+    let a = visit(key, &items[0], b);
+    a.1
 }
 
 #[total]
 fn row(
     eight: bool,
-    a: &(String, Json),
-    b: &(String, Json),
-    c: &(String, Json),
-    d: &(String, Json),
-    e: &(String, Json),
-    f: &(String, Json),
+    a: Option<&Json>,
+    b: Option<&Json>,
+    c: Option<&Json>,
+    d: Option<&Json>,
+    e: Option<&Json>,
+    f: Option<&Json>,
 ) -> Option<[u8; 3]>
-    ensures { result ≡ specs.row eight a.now b.now c.now d.now e.now f.now }
+    ensures {
+        result ≡ specs.collect eight
+          (specs.seen a) (specs.seen b) (specs.seen c)
+          (specs.seen d) (specs.seen e) (specs.seen f)
+    }
 {
-    let names = keys(
-        a.0.as_str(),
-        b.0.as_str(),
-        c.0.as_str(),
-        d.0.as_str(),
-        e.0.as_str(),
-        f.0.as_str(),
-    );
+    let Some(number) = a else {
+        return None;
+    };
+    let Some(status) = b else {
+        return None;
+    };
+    let Some(flag) = c else {
+        return None;
+    };
+    let Some(date) = d else {
+        return None;
+    };
+    let Some(title) = e else {
+        return None;
+    };
+    let Some(body) = f else {
+        return None;
+    };
 
     assemble(
-        names,
-        ticket(eight, &a.1),
-        state(&b.1),
-        merged(&c.1),
-        stamp(&d.1),
-        free(&e.1, false),
-        free(&f.1, true),
+        true,
+        ticket(eight, number),
+        state(status),
+        merged(flag),
+        stamp(date),
+        free(title, false),
+        free(body, true),
     )
 }
 
@@ -155,28 +210,6 @@ fn same_text(a: &str, b: &str) -> bool
     ensures { result ≡ specs.same_text a.now b.now }
 {
     a == b
-}
-
-#[total]
-fn keys(a: &str, b: &str, c: &str, d: &str, e: &str, f: &str) -> bool
-    ensures { result ≡ specs.keys a.now b.now c.now d.now e.now f.now }
-{
-    if !same_text(a, "number") {
-        return false;
-    }
-    if !same_text(b, "state") {
-        return false;
-    }
-    if !same_text(c, "merged") {
-        return false;
-    }
-    if !same_text(d, "merged_at") {
-        return false;
-    }
-    if !same_text(e, "title") {
-        return false;
-    }
-    same_text(f, "body")
 }
 
 #[total]

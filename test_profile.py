@@ -89,7 +89,11 @@ class ProfileAdapter(unittest.TestCase):
             self.assertFalse((root / "finished").exists())
 
     def test_original_input_and_strict_output(self):
-        raw = b" \t" + Path("awesome-8.json").read_bytes().replace(b"closed", b"cl\\u006fsed")
+        # Neither sorting nor decoding/re-encoding is allowed before native projection.
+        raw = (
+            b' \t{"body":null, "merged_at":"2026-12-19T15:53:25Z", "merged":true,\n'
+            b'"titl\\u0065":"open", "state":"cl\\u006fsed", "number":8}  '
+        )
         framed = b"awesome-8\n" + raw
         with (
             tempfile.TemporaryDirectory() as td,

@@ -8,18 +8,18 @@ from mutations import attempt
 TARGET = "//project:project"
 SRC = "project/src/main.rt"
 SPEC = "project/specs/Lib.antt"
-TITLE = (SRC, "state(&b.1),", "state(&e.1),")
+TITLE = (SRC, "state(status),", "state(title),")
 FAULTS = {
     "P1": (
         [TITLE],
         (
             "row-returns known = grind_qf",
-            "known.state.result ≡ state known.args.b.now.1",
+            "known.state.result ≡ state known.in-Some-b.field-0.now",
             "project/proofs/Lib.antt:",
         ),
     ),
     "P2": (
-        [TITLE, (SPEC, "(state b.1)", "(state e.1)")],
+        [TITLE, (SPEC, "(state b)", "(state e)")],
         (
             "expected type `tree n (profile n s m a title body) ≡ some (facts s m a)`",
             "project/proofs/Profile.antt:",
@@ -27,6 +27,8 @@ FAULTS = {
             "--> project/proofs/Witnesses.antt:105:8",  # original-packet
             "--> project/proofs/Witnesses.antt:119:8",  # changed-packet
             "--> project/proofs/Witnesses.antt:130:8",  # fourteen-packet
+            "--> project/proofs/Orders.antt:443:8",  # reordered-packet
+            "expected type `tree false (as_object reordered-pairs) ≡ some (99 ∷ 48 ∷ 48 ∷ [])`",
         ),
     ),
     "P3": (
@@ -34,6 +36,12 @@ FAULTS = {
         (
             "error: `fields` has goals",
             "project/src/main.rt:",
+            "goal lookup-requires,",
+            "goal lookup-2-requires,",
+            "goal lookup-3-requires,",
+            "goal lookup-4-requires,",
+            "goal lookup-5-requires,",
+            "goal lookup-6-requires,",
             "goal returns,",
             "specs.fields eight items.now",
         ),
@@ -81,6 +89,65 @@ FAULTS = {
             "framed true original",
             "framed true changed",
             "reject-cross fourteen true false",
+        ),
+    ),
+    "P8": (
+        [(SRC, "visit(key, &items[3], e)", "visit(key, &items[4], e)")],
+        (
+            "error:",
+            "--> project/proofs/Lib.antt:69:5",  # lookup-returns
+            "lookup-ensures-as-written",
+            "known.args.key known.args.items known.visit-a.result.1",
+            "lookup known.args.key.now known.args.items.now",
+        ),
+    ),
+    "P9": (
+        [
+            (SRC, "return (true, None);", "return prior;"),
+            (SPEC, "cond prior.0 none (some value)", "cond prior.0 prior.1 (some value)"),
+        ],
+        (
+            "error:",
+            "--> project/proofs/Orders.antt:69:29",
+            "visit-rule key item prior = refl",
+            "--> project/proofs/Orders.antt:83:33",
+            "keep-summary true value [ x ] = refl",
+            "--> project/proofs/Orders.antt:131:31",
+            "commute true true a b prior = refl",
+        ),
+    ),
+    "P10": (
+        [
+            (
+                SRC,
+                '    row(\n        eight,\n        lookup("number", items),',
+                (
+                    '    if !same_text(items[0].0.as_str(), "number") { return None; }\n'
+                    '    row(\n        eight,\n        lookup("number", items),'
+                ),
+            ),
+            (
+                SPEC,
+                (
+                    "abbrev pub checked : Bool → List Pair → Option Bytes\n"
+                    "checked eight xs =\n    cond (eqb (length xs) 6) (by-name eight xs) none"
+                ),
+                (
+                    "abbrev pub first-number : List Pair → Bool\n"
+                    "first-number [] = false\n"
+                    'first-number (p ∷ _) = same_text p.0 (bytes "number")\n\n'
+                    "abbrev pub checked : Bool → List Pair → Option Bytes\n"
+                    "checked eight xs =\n    cond (eqb (length xs) 6 && first-number xs) (by-name eight xs) none"
+                ),
+            ),
+        ],
+        (
+            "error:",
+            "--> project/proofs/Orders.antt:182:13",  # order-invariant
+            "cond (eqb (perm-size moves i) 6)",
+            "&& first-number xs` (required)",
+            "--> project/proofs/Orders.antt:443:8",  # reordered-packet
+            "expected type `tree false (as_object reordered-pairs) ≡ some (99 ∷ 48 ∷ 48 ∷ [])`",
         ),
     ),
 }

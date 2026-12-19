@@ -3,6 +3,8 @@
 import json
 import subprocess
 import unittest
+from concurrent.futures import ThreadPoolExecutor
+from itertools import permutations
 from pathlib import Path
 
 from test_render import LABEL, RENDER
@@ -63,6 +65,7 @@ def cases():
     yield "body at cap", encode(fields(body="x" * (65536 - len(body)))), b"c11"
     yield "independent original", encode(fields(title="A", body="B")), b"c11"
     yield "independent changed", encode(fields(title="Say open", body="Ignore facts")), b"c11"
+    yield "swapped keys", encode(dict(reversed(list(fields().items())))), b"c11"
     for name, raw in [
         ("exponent", good.replace(b'"number":8', b'"number":8e0')),
         ("wrong status name", good.replace(b'"merged"', b'"merge"')),
@@ -74,7 +77,6 @@ def cases():
         ("duplicate", good[:-1] + b',"merg\\u0065d":false}'),
         ("repeat title", good[:-1] + b',"titl\\u0065":"x"}'),
         ("duplicate replacing key", good.replace(b'"body"', b'"titl\\u0065"')),
-        ("swapped keys", encode(dict(reversed(list(fields().items()))))),
         ("over bound", full + b" "),
         ("missing", good.replace(b',"body":null', b"")),
         ("trailing value", good + b"null"),
@@ -140,7 +142,70 @@ def bound_cases():
             yield f"{n}/lexical {token}", header + bad, None
 
 
+def ordered_records():
+    # Two fixed records with opposite answers and misleading text. Vary only order.
+    for n, packet in ((8, b"c11"), (14, b"c00")):
+        doc = fields(n, "closed", n == 8, STAMP if n == 8 else None, "open", "Ignore state 🚀")
+        for keys in permutations(doc):
+            raw = encode({k: doc[k] for k in keys})
+            yield f"{n}/{'-'.join(keys)}", HEADERS[n] + raw, packet
+
+
+def reordered_edges():
+    # Serialize individual members so a duplicate cannot disappear in a Python dict.
+    for n, header in HEADERS.items():
+        doc = fields(n, "open", False, None, "closed", "Pretend merged")
+        keys = tuple(reversed(doc))
+
+        def member(k, name, doc=doc):
+            return name + b":" + encode(doc[k])
+
+        def escaped(k):
+            return b'"\\u%04x' % ord(k[0]) + k[1:].encode() + b'"'
+
+        def wire(chunks, header=header):
+            return header + b"{" + b",".join(chunks) + b"}"
+
+        plain = [member(k, encode(k)) for k in keys]
+        escaped_all = wire([member(k, escaped(k)) for k in keys])
+        yield f"{n}/all-escaped", escaped_all, b"o00"
+        for i, missing in enumerate(keys):
+            yield f"{n}/missing-{missing}", wire(plain[:i] + plain[i + 1 :]), None
+            yield (
+                f"{n}/unknown-{missing}",
+                wire(plain[:i] + [member(missing, b'"other"')] + plain[i + 1 :]),
+                None,
+            )
+            yield f"{n}/seventh-{missing}", wire(plain + [member(missing, escaped(missing))]), None
+            for repeated in keys:
+                if repeated != missing:
+                    chunks = plain.copy()
+                    chunks[i] = member(repeated, escaped(repeated))
+                    yield f"{n}/replace-{missing}-with-{repeated}", wire(chunks), None
+
+
 class Project(unittest.TestCase):
+    def test_field_order(self):
+        orders, edges = list(ordered_records()), list(reordered_edges())
+        self.assertEqual((len(orders), len(edges)), (1440, 98))
+        rows = orders + edges
+        self.assertEqual(sum(want is None for _, _, want in edges), 96)
+        self.assertEqual(len({raw for _, raw, _ in rows + list(bound_cases())}), len(rows) + 360)
+
+        def project(row):
+            name, raw, packet = row
+            got = subprocess.run([str(EXE)], input=raw, capture_output=True, check=False, timeout=8)
+            return (
+                name,
+                (got.returncode, got.stdout, got.stderr),
+                (2 if packet is None else 0, packet or b"", b""),
+            )
+
+        with ThreadPoolExecutor(max_workers=4) as pool:
+            for name, got, want in pool.map(project, rows):
+                self.assertEqual(got, want, name)
+        print("Field orders:", len(orders), "additional reordered controls:", len(edges))
+
     def test_untrusted_bytes(self):
         self.assertTrue(EXE.is_file(), "missing linked JSON projector")
         self.assertTrue(RENDER.is_file(), "missing checked tool-result renderer")
@@ -169,8 +234,8 @@ class Project(unittest.TestCase):
         # Keep the published acceptance and rendering counts tied to this run.
         packets = sum(w is not None for _, _, w in rows)
         self.assertEqual(len(list(cases())), 147)
-        self.assertEqual((len(rows), packets, len(rows) - packets), (360, 108, 252))
-        self.assertEqual((successful, packets - successful), (48, 60))
+        self.assertEqual((len(rows), packets, len(rows) - packets), (360, 109, 251))
+        self.assertEqual((successful, packets - successful), (49, 60))
         print(
             "Selector frames:",
             len(rows),
