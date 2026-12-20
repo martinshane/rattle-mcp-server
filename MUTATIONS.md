@@ -1,6 +1,6 @@
 # Which mistakes did the checker catch?
 
-The default run checks eight intentional changes to classification and rendering. The six-field run adds fourteen changes to JSON projection, date validation and request matching. All twenty-two broke their respective proofs. After each one, the affected target built successfully again with its original sources. These are separate from passing test cases. Run `MUTATIONS=1 bash verify.sh` from a trusted checkout for the default checks, or use the six-field command below for all twenty-two.
+The default run checks eight intentional changes to classification and rendering. The six-field run adds fourteen changes to JSON projection, date validation and request matching. All twenty-two broke their respective proofs. After each one, the affected target built successfully again with its original sources. These are separate from passing test cases. Run `MUTATIONS=1 bash verify.sh` from a trusted checkout for the default checks, or use the six-field command below for all twenty-two. The [request planner checks](#request-planner-checks) add eighteen more changes, and all eighteen also broke a proof.
 
 The [harness](scripts/mutations.py) requires an initial successful build, a unique source match, the expected failing proof diagnostic and a successful rebuild after restoration. A missing compiler, a wrong source edit or a broken build on its own is not evidence. Each JSON line reports the exit codes and selected diagnostics. The input and output examples here are small enough to compare against the [audit test](test_native.py) and [renderer test](test_render.py).
 
@@ -49,6 +49,31 @@ The [native driver](test_project.py) checks 3,580 distinct inputs. Its 360 frami
 Another 1,440 inputs cover all 720 key orders for each of two records with opposite merge outcomes. Another 98 exercise reordered objects: two with every key escaped, plus 96 refusals for omissions, unknown names, extra aliases and every way to replace one key with an escaped copy of another. These two groups check projector output directly, not the renderer. The SDK tests also exchange whole files and reverse the key order. Adding a seventh `draft` field distinguishes the two paths: only the reference accepts it.
 
 The remaining 1,682 inputs test merge times under both selectors. They produce 600 packets (including four contradictory triples) and 1,082 refusals. The test constructs Python datetimes from numeric components independently of the checked code. It tries February 29 in every year from 2000 through 2399, month ends, each clock component from 00 through 99, bad punctuation and escaped data. It checks the projector directly. The SDK also swaps the 2000 and 1900 leap-day examples between the two PRs and checks the final tool results.
+
+## Request planner checks
+
+With a local clone of rattle-https-tls as described in the README, run `HTTPS_DIR=.local/https MUTATIONS=1 bash verify.sh`. The [planner harness](scripts/plan_mutations.py) requires a green `//plan:plan`, exactly one match for each edit, the expected failing proof and a green rebuild after the files are restored. All eighteen changes were rejected, and every restore rebuilt.
+
+- **Q1: wrong host.** Write `Host: example.invalid` in the code only. `wire`, goal `returns`, failed against the unchanged request specification.
+- **Q2: swap owner and repository.** Call `wire(repo, owner, number)` in `prepare`. `prepare`, goal `returns`, failed.
+- **Q3: accept bytes after the line.** Allow one trailing byte. `parse`, goal `returns`, failed.
+- **Q4: add an `Authorization` header.** `wire` failed. The HTTPS request crate does not forbid that header; the planner's exact request does.
+- **Q5: send POST.** Change the method in the code only. `wire` failed.
+- **Q6: change only the specification's path to `/issues/`.** The independent literal witnesses `eight-example` and `fourteen-example` failed. The code-versus-specification check in `wire` fails as well; the build stops at whichever failing check finishes first.
+- **Q7: change the path to `/issues/` in both code and specification.** The two agree, but `eight-example` and `fourteen-example` still require the `/pulls/` bytes.
+- **Q8: put the number 9 in every request, in both code and specification.** `eight-example` failed where the expected request has `8` and the computed one has `9`. `fourteen-example` failed too.
+- **Q9: move the transport origin to `example.invalid` in both code and specification.** `origin-fixed` failed.
+- **Q10: allow `_` in owner names.** `owner_byte` failed.
+- **Q11: allow 40-byte owners in both code and specification.** The independent `owner-too-long` witness failed.
+- **Q12: allow 101-byte repository names.** `repo_ok` failed.
+- **Q13: accept `..` as a repository name.** `repo_ok` failed.
+- **Q14: accept a leading zero.** Test the first digit against 9 instead of 0. `leading` failed.
+- **Q15: reject 2147483647 itself.** `digits`, goal `returns-then-next-ge2147483647`, failed.
+- **Q16: return the owner as the number to check, with the request unchanged.** `prepare` failed. The request and the later response check must use the same number.
+- **Q17: end the line with CR instead of LF.** `parse` failed at four goals.
+- **Q18: send POST in both code and specification.** The literal witnesses failed.
+
+A change made consistently to the code, the specification and the literal witnesses would pass these proofs. The [black-box planner test](test_plan.py) is the remaining check for that case.
 
 ## Separate cross-checks
 

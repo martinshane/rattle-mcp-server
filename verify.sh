@@ -10,6 +10,10 @@ inputs=(.bazelrc .bazelversion MODULE.bazel MODULE.bazel.lock kernel check rende
 if [[ -n ${COILSON_DIR:-} ]]; then
     inputs+=(project test_project.py scripts/project_mutations.py)
 fi
+# Optional request planner. Imports only url/ and request/ from the pinned HTTPS commit.
+if [[ -n ${HTTPS_DIR:-} ]]; then
+    inputs+=(outbound plan test_plan.py scripts/plan_mutations.py)
+fi
 if [[ $# == 0 ]]; then
     box=$(docker create --platform linux/amd64 --pull=never --cpus=6 --memory=20g "$image" sleep 5400)
     trap 'docker rm -f "$box" >/dev/null' EXIT
@@ -44,6 +48,12 @@ if [[ -n ${COILSON_DIR:-} ]]; then
     if [[ $# == 0 ]]; then mode=install; fi
     "$python" -B scripts/verify_coilson.py "$mode" "$COILSON_DIR" docker exec -i "$box"
 fi
+if [[ -n ${HTTPS_DIR:-} ]]; then
+    mode=check
+    if [[ $# == 0 ]]; then mode=install; fi
+    "$python" -B scripts/verify_https.py "$mode" "$HTTPS_DIR" docker exec -i "$box"
+    "$python" -B -m unittest -v test_plan.Reference
+fi
 "$python" -B -m unittest -v test_policy test_wire test_child test_isolation test_profile
 docker exec "$box" bash -ec '
     test "$(</opt/rattle-revision)" = 3237c1496bb7566637d2bacf51c67d8c984d4e56
@@ -72,6 +82,20 @@ if [[ -n ${COILSON_DIR:-} ]]; then
     fi
     bash scripts/stage.sh "$box" profile
     "$python" -B profile_demo.py
+fi
+if [[ -n ${HTTPS_DIR:-} ]]; then
+    docker exec "$box" bash -ec '
+        bazel build --config=recheck --jobs=4 //plan:plan
+        exe=bazel-bin/plan/plan
+        test -x "$exe"; test -s "$exe.verdict"; test ! -e "$exe.verdict.axioms"
+        cmp "$exe.verdict" "$exe"
+        sha256sum "$exe"
+        python3 -B -m unittest -v test_plan
+    '
+    if [[ ${MUTATIONS:-0} == 1 ]]; then
+        docker exec "$box" python3 -B plan_mutations.py
+        docker exec "$box" python3 -B -m unittest -v test_plan
+    fi
 fi
 bash scripts/stage.sh "$box"
 "$python" -B demo.py "$image"

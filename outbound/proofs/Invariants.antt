@@ -1,0 +1,38 @@
+-- SPDX-License-Identifier: Apache-2.0
+--
+-- Borrowed scan invariants adapted from
+-- martinshane/rattle-https-tls request/proofs/Invariants.antt
+-- and url/proofs/Invariants.antt.
+
+from RattleGenerated.Prelude use ThisTarget
+mod invariants ⦃this_target : ThisTarget⦄ where
+
+from Rattle.outbound.crate.given use
+    owner_chars-given,
+    repo_chars-given,
+    digits-given
+from Rattle.outbound.specs use owner_byte, repo_byte, digits as spelled
+from Rattle.url.specs use every
+from RattleGenerated.Prelude use ◌≡◌, ◌≤◌
+
+abbrev pub owner_chars {𝓁} : owner_chars-given {𝓁, _}
+owner_chars = record {
+  loop-b = λ now.
+      every owner_byte now.args.input.now
+        ≡ every owner_byte now.b-iterator;
+}
+
+abbrev pub repo_chars {𝓁} : repo_chars-given {𝓁, _}
+repo_chars = record {
+  loop-b = λ now.
+      every repo_byte now.args.input.now
+        ≡ every repo_byte now.b-iterator;
+}
+
+abbrev pub digits {𝓁} : digits-given {𝓁, _}
+digits = record {
+  loop-b = λ now.
+      (now.number ≤ 2147483647)
+      × (spelled 0 now.args.input.now
+          ≡ spelled now.number now.b-iterator);
+}

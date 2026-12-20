@@ -1,0 +1,67 @@
+-- SPDX-License-Identifier: Apache-2.0
+--
+-- Adapted from martinshane/rattle-https-tls
+-- url/proofs/Lib.antt and demo/proofs/Lib.antt.
+-- First-delimiter correctness uses the public URL grammar theorem.
+
+from RattleGenerated.Prelude use ThisTarget
+mod proofs ⦃this_target : ThisTarget⦄ where
+
+from Rattle.core.specs.Lemmas.Auto use auto
+from Rattle.core.specs.Lemmas.Unsafe.Elements use at_bound, is_nil
+from Rattle.core.specs.Lemmas.Traits.CmpLists use nat_eq_is_eqb
+from Rattle.core.specs.Traits.Cmp use list_eq
+from Rattle.outbound.crate.needs use
+    cut-needs, same-returns-goal
+from Rattle.std.specs.System.Path.Lemmas use
+    around, lacks_all, lacks_before
+from Rattle.url.specs use Bytes, empty
+from Rattle.url_grammar.specs.Grammar use split_iff
+from RattleGenerated.Prelude use
+    Bool, None, Some, [], drop, eqb, false, length,
+    refl, take, true, ℕ, ◌≡◌, ◌∷◌
+from std.List use append-nil
+from std.Path use ap, sym, ◌∙◌
+
+pub empty-eq : (xs : Bytes)
+    → eqb (length xs) 0 ≡ empty xs
+empty-eq [] = refl
+empty-eq (_ ∷ _) = grind_qf
+
+pub ruleset default_tactic = (auto, empty-eq, is_nil)
+
+pub same-returns {𝓁} : same-returns-goal {𝓁}
+same-returns it =
+    it.eq.ensures.value
+    ∙ ap (λ (f : ℕ → ℕ → Bool).
+        list_eq f it.args.left.now it.args.right.now)
+        nat_eq_is_eqb
+
+pub cut {𝓁} : cut-needs {𝓁}
+cut = record {
+  returns-in_err-find_byte = λ it.
+      let bs = it.args.bytes.now in
+      let b = it.args.wanted in
+      let missing =
+        rw it.in_err-find_byte.is at it.find_byte.ensures.value in
+      (split_iff b bs bs None).1
+        (lacks_all b bs missing, sym (append-nil bs));
+
+  split_around-requires = λ it.
+      at_bound it.args.bytes.now _
+        (rw it.in_ok-find_byte.is at it.find_byte.ensures.value).1;
+
+  returns = λ it.
+      let (_, found, lacks) =
+        rw it.in_ok-find_byte.is at it.find_byte.ensures.value in
+      let bs = it.args.bytes.now in
+      let b = it.args.wanted in
+      let i = it.in_ok-find_byte.field-0 in
+      let front = take i bs in
+      let tail = drop 1 (drop i bs) in
+      let hit =
+        (split_iff b bs front (Some tail)).1
+          (lacks_before b bs i lacks, around bs i b found) in
+      rw (it.split_around.ensures.before, it.split_around.ensures.after)
+        hit;
+}

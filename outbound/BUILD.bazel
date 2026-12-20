@@ -1,0 +1,13 @@
+# SPDX-License-Identifier: Apache-2.0
+
+load("@rattle//bazel:rules.bzl", "rattle_library")
+
+rattle_library(
+    name = "outbound",
+    proved = True,
+    deps = [
+        "//url:url",
+        "//url/grammar:url_grammar",
+        "@rattle//library/std",
+    ],
+)

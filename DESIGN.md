@@ -41,9 +41,37 @@ We use Coilson's list of ordered, decoded members, never its last-match lookup. 
 
 For the two valid inputs, the `exact` lemma rules out rejection. Both yield the same packet, even for contradictory facts. The separate renderer rejects the five contradictory packets. The proof does not include faithful forwarding of the original MCP selector, file selection or provenance, the pipe between programs, RPC framing, rate limits or failure reporting. The CLI reads to EOF before checking size; the host must bound input first. On an I/O failure discard partial output.
 
+## Offline request planner
+
+`plan` is a separate checked program that sends nothing. Its input is one line, `owner/repo/number` followed by LF, then EOF. On success it writes the exact HTTP/1.1 request the live client is meant to send, and exits 0:
+
+```text
+GET /repos/{owner}/{repo}/pulls/{number} HTTP/1.1
+Host: api.github.com
+Connection: close
+Accept-Encoding: identity
+User-Agent: rattle-mcp-server
+Accept: application/vnd.github+json
+X-GitHub-Api-Version: 2022-11-28
+```
+
+Every line ends with CRLF, and an empty line ends the request. The supported names are a documented subset of what GitHub allows. The owner has 1 to 39 ASCII letters, digits and `-`. The repository has 1 to 100 ASCII letters, digits, `.`, `_` and `-`, and is not `.` or `..`. The number is canonical decimal from 1 through 2147483647, with no sign and no leading zero. Anything else exits 2 with no output, including CRLF, trailing bytes, a fourth component, a URL or non-ASCII text.
+
+[The outbound library](outbound/src/lib.rt) builds the request by joining fixed literals and the three validated fields. It does not call the HTTPS request builder. [The grammar proof](outbound/specs/Grammar.antt) states the accepted input independently as `Frame`: the whole line equals owner, `/`, repository, `/`, number and LF, with valid fields. `parse-exact` shows that parsing succeeds exactly on such lines, and `unique` that the split is unique. `bound` shows that any result comes from a valid line and is the literal request for its fields. `refused` and `refusal-exact` show that every other input yields nothing. `no-cr`, `no-lf` and `no-slash` show that accepted fields contain no CR, LF or `/`, so a field cannot add a header line or a path segment. The program's `main` contract restates this against the independent grammar in [its specification](plan/specs/Lib.antt). If a read or write fails, the pinned upstream CLI contract (`Exits` in `rattle/examples/zlib/cli/specs/Filter.antt`) requires status 1 and allows a partial correct prefix, so the caller discards output on any nonzero status.
+
+The library also returns the number exactly as spelled in the request path. The live path is meant to use that same value for the response number check, so the request and the check cannot name different pull requests.
+
+[The witnesses](plan/proofs/Witnesses.antt) pin the planner's result for the two example PRs to literal bytes. They also apply the pinned rattle-https-tls request specification to the corresponding URLs, with this project's header list, and show it computes the same bytes (`https-example`). `origin-fixed` separately pins the transport origin `https://api.github.com/`. The origin and the Host line are each fixed to `api.github.com` by literal witnesses. The HTTPS request crate's header-safety theorem is not reused for arbitrary names; the field exclusions above take its place.
+
+The HTTPS `url` and `request` crates come from martinshane/rattle-https-tls at commit `55aeaec520671e8db30a32089fd739899f76eb2f`. [The importer](scripts/verify_https.py) checks the pinned tree IDs with Git replacements disabled and compares the container's files with the raw Git objects, under the same assumptions as the Coilson importer.
+
+[The planner test](test_plan.py) runs 1,391 distinct inputs through the linked program: 193 are accepted and 1,198 refused, each compared with a Python oracle that uses regular expressions and its own concatenation. The inputs try every byte value in each field position, every one-byte deletion from the two example lines, inserted delimiters, and the length and range boundaries. A host-side check confirms that the two example requests equal the HTTPS client's own runtime-tested requests, apart from the User-Agent value.
+
+This program says nothing about DNS, TLS, whether GitHub answers, redirects or what a live client does with the request.
+
 ## Native roadmap
 
-Extra response fields remain out of scope for the six-field reader. General envelope encoding and the session state machine remain separate work. Only later, after HTTPS works, introduce a separate live GET capability with fixed host and paths for the two examples, no redirects, no token, bounded responses and stable errors. Prove request shape separately. DNS, certificates, transport and the origin's truthfulness remain distinct assumptions. No general claim of preventing prompt injection or controlling what an agent can do through other tools.
+Extra response fields remain out of scope for the six-field reader. General envelope encoding and the session state machine remain separate work. The request shape is now proven separately for every supported owner, repository and number (above). Next come a projection of complete GitHub responses with any extra fields, an offline HTTP response interpreter, and a live program that hands only the planned request to the pinned HTTPS client, with no redirects, no token, bounded responses and stable errors. DNS, certificates, transport and the origin's truthfulness remain distinct assumptions. No general claim of preventing prompt injection or controlling what an agent can do through other tools.
 
 ## Sources
 

@@ -1,0 +1,256 @@
+-- SPDX-License-Identifier: Apache-2.0
+--
+-- Whole-input equivalence and request-number binding.
+-- The decomposition proof follows martinshane/rattle-https-tls
+-- url/specs/Grammar.antt and url/specs/Safety.antt.
+
+from Prim.Native.Nat use ℕ
+from Rattle.core.specs.Text.Char use is_ascii_digit
+from Rattle.outbound.specs use
+    Args, Bound, Bytes, Frame, digits, ending, leading, line,
+    make, middle, number_ok, number_shape, origin, owner_byte,
+    owner_ok, owner_shape, parse, prepared, repo_byte, repo_ok,
+    repo_shape, start, step, valid, wire
+from Rattle.std.specs.System.Path.Parts use Lacks
+from Rattle.url.specs use Pieces, every, pack, split
+from Rattle.url.specs.Safety use different
+from Rattle.url_grammar.specs.Grammar use split_iff
+from native.Bool use leb
+from std.Bool use Bool, and-eq-true_iff, cond, false, true, ◌&&◌
+from std.List use [], ◌++◌, ◌∷◌
+from std.Logic use ◌↔◌
+from std.Option use Option, none, none-ne-some, some, some-injective
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+from text.TextBytes use bytes
+
+-- ---- Closed transport origin
+
+pub origin-fixed :
+    origin ≡ some
+      (pack (bytes "api.github.com") (bytes "api.github.com")
+        443 (bytes "/") none)
+origin-fixed = refl
+
+-- ---- Accepted fields exclude their delimiters
+
+clear :
+    (f : ℕ → Bool) (k : ℕ) (xs : Bytes)
+    → f k ≡ false
+    → every f xs ≡ true
+    → Lacks k xs
+clear _ _ [] _ _ = tt
+clear f k (x ∷ xs) miss ok =
+    let both = (and-eq-true_iff (f x) (every f xs)).0 ok in
+    (different f x k both.0 miss,
+     clear f k xs miss both.1)
+
+digit-clear :
+    (n k : ℕ) (xs : Bytes)
+    → is_ascii_digit k ≡ false
+    → digits n xs ≡ true
+    → Lacks k xs
+digit-clear _ _ [] _ _ = tt
+digit-clear n k (b ∷ xs) miss ok =
+    let next = step n b in
+    let first =
+      (and-eq-true_iff (is_ascii_digit b)
+        (leb next 2147483647 && digits next xs)).0 ok in
+    let later =
+      (and-eq-true_iff (leb next 2147483647)
+        (digits next xs)).0 first.1 in
+    (different is_ascii_digit b k first.0 miss,
+     digit-clear next k xs miss later.1)
+
+pub excluded :
+    (a b n : Bytes) (k : ℕ)
+    → owner_byte k ≡ false
+    → repo_byte k ≡ false
+    → is_ascii_digit k ≡ false
+    → valid a b n ≡ true
+    → Lacks k a × Lacks k b × Lacks k n
+excluded a b n k no-a no-b no-n good =
+    let all =
+      (and-eq-true_iff (owner_ok a && repo_ok b)
+        (number_ok n)).0 good in
+    let names =
+      (and-eq-true_iff (owner_ok a) (repo_ok b)).0 all.0 in
+    let ac =
+      (and-eq-true_iff (owner_shape a)
+        (every owner_byte a)).0 names.0 in
+    let bc =
+      (and-eq-true_iff (repo_shape b)
+        (every repo_byte b)).0 names.1 in
+    let nc =
+      (and-eq-true_iff (number_shape n)
+        (digits 0 n)).0 all.1 in
+    (clear owner_byte k a no-a ac.1,
+     clear repo_byte k b no-b bc.1,
+     digit-clear 0 k n no-n nc.1)
+
+pub no-cr : (a b n : Bytes)
+    → valid a b n ≡ true
+    → Lacks 13 a × Lacks 13 b × Lacks 13 n
+no-cr a b n = excluded a b n 13 refl refl refl
+
+pub no-lf : (a b n : Bytes)
+    → valid a b n ≡ true
+    → Lacks 10 a × Lacks 10 b × Lacks 10 n
+no-lf a b n = excluded a b n 10 refl refl refl
+
+pub no-slash : (a b n : Bytes)
+    → valid a b n ≡ true
+    → Lacks 47 a × Lacks 47 b × Lacks 47 n
+no-slash a b n = excluded a b n 47 refl refl refl
+
+-- ---- Soundness of parsing
+
+gate :
+    (ok : Bool) (x y : Args)
+    → cond ok (some x) none ≡ some y
+    → (ok ≡ true) × (x ≡ y)
+gate false _ y e = absurd (none-ne-some y e)
+gate true x y e = (refl, some-injective x y e)
+
+end-sound :
+    (input a b last : Bytes)
+    → input ≡ a ++ (47 ∷ (b ++ (47 ∷ last)))
+    → (p : Pieces)
+    → split 10 last ≡ p
+    → (t : Args)
+    → ending a b p ≡ some t
+    → Frame input t
+end-sound _ _ _ _ _ (_, none) _ t e =
+    absurd (none-ne-some t e)
+end-sound _ _ _ _ _ (_, some (_ ∷ _)) _ t e =
+    absurd (none-ne-some t e)
+end-sound input a b last whole (n, some []) cut t e =
+    let last-line =
+      ((split_iff 10 last n (some [])).0 cut).1 in
+    let hit = gate (valid a b n) (a, b, n) t e in
+    let exact : input ≡ line a b n =
+      whole ∙ ap (λ xs. a ++ (47 ∷ (b ++ (47 ∷ xs)))) last-line in
+    subst (Frame input) hit.1 (exact, hit.0)
+
+middle-sound :
+    (input a rest : Bytes)
+    → input ≡ a ++ (47 ∷ rest)
+    → (p : Pieces)
+    → split 47 rest ≡ p
+    → (t : Args)
+    → middle a p ≡ some t
+    → Frame input t
+middle-sound _ _ _ _ (_, none) _ t e =
+    absurd (none-ne-some t e)
+middle-sound input a rest whole (b, some last) cut t e =
+    let right =
+      ((split_iff 47 rest b (some last)).0 cut).1 in
+    end-sound input a b last
+      (whole ∙ ap (λ xs. a ++ (47 ∷ xs)) right)
+      (split 10 last) refl t e
+
+start-sound :
+    (input : Bytes) (p : Pieces)
+    → split 47 input ≡ p
+    → (t : Args)
+    → start p ≡ some t
+    → Frame input t
+start-sound _ (_, none) _ t e =
+    absurd (none-ne-some t e)
+start-sound input (a, some rest) cut t e =
+    let whole =
+      ((split_iff 47 input a (some rest)).0 cut).1 in
+    middle-sound input a rest whole
+      (split 47 rest) refl t e
+
+pub sound : (input : Bytes) (t : Args)
+    → parse input ≡ some t
+    → Frame input t
+sound input t =
+    start-sound input (split 47 input) refl t
+
+-- ---- Completeness, including exact separators and EOF
+
+pub complete : (input : Bytes) (t : Args)
+    → Frame input t
+    → parse input ≡ some t
+complete input (a, b, n) (whole, good) =
+    let last = n ++ [ 10 ] in
+    let rest = b ++ (47 ∷ last) in
+    let names = no-slash a b n good in
+    let number = no-lf a b n good in
+    let first =
+      (split_iff 47 (line a b n) a (some rest)).1
+        (names.0, refl) in
+    let second =
+      (split_iff 47 rest b (some last)).1
+        (names.1, refl) in
+    let third =
+      (split_iff 10 last n (some [])).1
+        (number.2, refl) in
+    ap parse whole
+    ∙ ap start first
+    ∙ ap (middle a) second
+    ∙ ap (ending a b) third
+    ∙ ap (λ ok. cond ok (some (a, b, n)) none) good
+
+pub parse-exact : (input : Bytes) (t : Args)
+    → (parse input ≡ some t) ↔ Frame input t
+parse-exact input t = (sound input t, complete input t)
+
+pub unique : (input : Bytes) (x y : Args)
+    → Frame input x
+    → Frame input y
+    → x ≡ y
+unique input x y left right =
+    some-injective x y
+      (sym (complete input x left) ∙ complete input y right)
+
+-- ---- The exact request and requested number travel together
+
+pub planned : (input : Bytes) (t : Args)
+    → Frame input t
+    → prepared input ≡ some (wire t.0 t.1 t.2, t.2)
+planned input t frame =
+    ap make (complete input t frame)
+
+bound-from :
+    (input : Bytes) (parsed : Option Args)
+    → parse input ≡ parsed
+    → (output number : Bytes)
+    → make parsed ≡ some (output, number)
+    → Bound input output number
+bound-from _ none _ output number e =
+    absurd (none-ne-some (output, number) e)
+bound-from input (some (a, b, n)) hit output number e =
+    let same =
+      some-injective (wire a b n, n) (output, number) e in
+    subst (λ pair. Bound input pair.0 pair.1) same
+      (a, b, sound input (a, b, n) hit, refl)
+
+pub bound : (input output number : Bytes)
+    → prepared input ≡ some (output, number)
+    → Bound input output number
+bound input output number =
+    bound-from input (parse input) refl output number
+
+absent :
+    (input : Bytes) (parsed : Option Args)
+    → parse input ≡ parsed
+    → ((t : Args) → ¬ (Frame input t))
+    → parsed ≡ none
+absent _ none _ _ = refl
+absent input (some t) hit denied =
+    absurd (denied t (sound input t hit))
+
+pub refused : (input : Bytes)
+    → ((t : Args) → ¬ (Frame input t))
+    → prepared input ≡ none
+refused input denied =
+    ap make (absent input (parse input) refl denied)
+
+pub refusal-exact : (input : Bytes)
+    → prepared input ≡ none
+    → (t : Args) → ¬ (Frame input t)
+refusal-exact input refused-result t frame =
+    none-ne-some (wire t.0 t.1 t.2, t.2)
+      (sym refused-result ∙ planned input t frame)

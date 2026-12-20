@@ -1,0 +1,151 @@
+-- SPDX-License-Identifier: Apache-2.0
+--
+-- Independent input and request specifications.
+-- First-delimiter semantics are imported from the pinned HTTPS URL
+-- library. No request builder is used to define the output.
+
+pub mod Grammar
+
+pub from Rattle.url.specs use Bytes
+
+from Prim.Native.Nat use ℕ, ◌+◌, ◌-◌, ◌*◌
+from Rattle.core.specs.Text.Char use
+    is_ascii_alphanumeric, is_ascii_digit
+from Rattle.core.specs.Traits.Cmp use list_eq
+from Rattle.url.specs use
+    Parts, Pieces, empty, every, parse_url, split
+from native.Bool use eqb, leb, ltb
+from native.List use length
+from std.Bool use Bool, cond, false, not, true, ◌&&◌, ◌||◌
+from std.List use [], ◌++◌, ◌∷◌
+from std.Option use Option, none, some
+from std.Path use ◌≡◌
+from text.TextBytes use bytes
+
+-- ---- Fixed transport origin
+
+abbrev pub origin : Option Parts
+origin = parse_url (bytes "https://api.github.com/")
+
+-- ---- Independent validation predicates
+
+abbrev pub same : Bytes → Bytes → Bool
+same = list_eq eqb
+
+abbrev pub owner_byte : ℕ → Bool
+owner_byte b =
+    is_ascii_alphanumeric b || eqb b 45
+
+abbrev pub repo_byte : ℕ → Bool
+repo_byte b =
+    owner_byte b || eqb b 46 || eqb b 95
+
+abbrev pub owner_shape : Bytes → Bool
+owner_shape xs =
+    ltb 0 (length xs) && leb (length xs) 39
+
+abbrev pub owner_ok : Bytes → Bool
+owner_ok xs =
+    owner_shape xs && every owner_byte xs
+
+abbrev pub repo_shape : Bytes → Bool
+repo_shape xs =
+    ltb 0 (length xs)
+    && leb (length xs) 100
+    && not (same xs (bytes "."))
+    && not (same xs (bytes ".."))
+
+abbrev pub repo_ok : Bytes → Bool
+repo_ok xs =
+    repo_shape xs && every repo_byte xs
+
+abbrev pub leading : Bytes → Bool
+leading [] = false
+leading (b ∷ _) = not (eqb b 48)
+
+abbrev pub step : ℕ → ℕ → ℕ
+step n b = n * 10 + (b - 48)
+
+-- Each prefix consists of ASCII decimal digits and is in range.
+-- The leading predicate separately excludes zero and padded forms.
+
+abbrev pub digits : ℕ → Bytes → Bool
+digits _ [] = true
+digits n (b ∷ xs) =
+    is_ascii_digit b
+    && (leb (step n b) 2147483647 && digits (step n b) xs)
+
+abbrev pub number_shape : Bytes → Bool
+number_shape xs =
+    leb (length xs) 10 && leading xs
+
+abbrev pub number_ok : Bytes → Bool
+number_ok xs =
+    number_shape xs && digits 0 xs
+
+abbrev pub valid : Bytes → Bytes → Bytes → Bool
+valid a b n =
+    (owner_ok a && repo_ok b) && number_ok n
+
+-- ---- Whole-input grammar
+
+abbrev pub Args : Type 0
+Args = Bytes × Bytes × Bytes
+
+abbrev pub line : Bytes → Bytes → Bytes → Bytes
+line a b n =
+    a ++ (47 ∷ (b ++ (47 ∷ (n ++ [ 10 ]))))
+
+abbrev pub Frame : Bytes → Args → Type 0
+Frame input t =
+    (input ≡ line t.0 t.1 t.2)
+    × (valid t.0 t.1 t.2 ≡ true)
+
+-- ---- Computational decomposition of the input
+
+abbrev pub ending : Bytes → Bytes → Pieces → Option Args
+ending _ _ (_, none) = none
+ending a b (n, some tail) =
+    cond (empty tail)
+      (cond (valid a b n) (some (a, b, n)) none)
+      none
+
+abbrev pub middle : Bytes → Pieces → Option Args
+middle _ (_, none) = none
+middle a (b, some last) =
+    ending a b (split 10 last)
+
+abbrev pub start : Pieces → Option Args
+start (_, none) = none
+start (a, some rest) =
+    middle a (split 47 rest)
+
+abbrev pub parse : Bytes → Option Args
+parse input = start (split 47 input)
+
+-- ---- Independent wire vocabulary
+
+abbrev pub wire : Bytes → Bytes → Bytes → Bytes
+wire a b n =
+    (((((bytes "GET /repos/" ++ a)
+      ++ bytes "/") ++ b)
+      ++ bytes "/pulls/") ++ n)
+      ++ bytes " HTTP/1.1\r\nHost: api.github.com\r\nConnection: close\r\nAccept-Encoding: identity\r\nUser-Agent: rattle-mcp-server\r\nAccept: application/vnd.github+json\r\nX-GitHub-Api-Version: 2022-11-28\r\n\r\n"
+
+abbrev pub make : Option Args → Option (Bytes × Bytes)
+make none = none
+make (some t) =
+    some (wire t.0 t.1 t.2, t.2)
+
+abbrev pub prepared : Bytes → Option (Bytes × Bytes)
+prepared input = make (parse input)
+
+-- A successful result identifies a valid complete input, and its
+-- number is the spelling appearing in the request path.
+
+abbrev pub Bound : Bytes → Bytes → Bytes → Type 0
+Bound input output number =
+    (a : Bytes)
+    × (b : Bytes)
+    × Frame input (a, b, number)
+    × (output ≡ wire a b number)

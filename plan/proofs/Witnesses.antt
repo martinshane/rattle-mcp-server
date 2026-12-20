@@ -1,0 +1,282 @@
+-- SPDX-License-Identifier: Apache-2.0
+--
+-- Literal fixtures follow martinshane/rattle-https-tls
+-- demo/src/tests.rt at 55aeaec520671e8db30a32089fd739899f76eb2f.
+-- The executable claim is independent of the HTTPS builder.
+
+from Prim.Native.Nat use ℕ
+from Rattle.outbound.specs use
+    Args, Bytes, Frame, make, parse, prepared, wire
+from Rattle.outbound.specs.Grammar use
+    complete, planned, sound, unique
+from Rattle.plan.specs use
+    Accept, Correct, Exit, erase, expected
+from Rattle.request.specs use Header, accepts, build, head
+from Rattle.url.specs use Parts, pack, parse_url
+from RattleOwnership.References use RefValue
+from std.Bool use Bool, cond, false, true
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Logic use inl, inr
+from std.Option use Option, none, none-ne-some, some, some-injective
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+from text.TextBytes use bytes
+
+-- ---- Independent fixed examples
+
+abbrev eight-input : Bytes
+eight-input = bytes "mikamika06/awesome-rattle/8\n"
+
+abbrev fourteen-input : Bytes
+fourteen-input = bytes "anthropics/rattle/14\n"
+
+abbrev eight-wire : Bytes
+eight-wire =
+    bytes "GET /repos/mikamika06/awesome-rattle/pulls/8 HTTP/1.1\r\nHost: api.github.com\r\nConnection: close\r\nAccept-Encoding: identity\r\nUser-Agent: rattle-mcp-server\r\nAccept: application/vnd.github+json\r\nX-GitHub-Api-Version: 2022-11-28\r\n\r\n"
+
+abbrev fourteen-wire : Bytes
+fourteen-wire =
+    bytes "GET /repos/anthropics/rattle/pulls/14 HTTP/1.1\r\nHost: api.github.com\r\nConnection: close\r\nAccept-Encoding: identity\r\nUser-Agent: rattle-mcp-server\r\nAccept: application/vnd.github+json\r\nX-GitHub-Api-Version: 2022-11-28\r\n\r\n"
+
+pub eight-example :
+    prepared eight-input ≡ some (eight-wire, bytes "8")
+eight-example = refl
+
+pub fourteen-example :
+    prepared fourteen-input ≡ some (fourteen-wire, bytes "14")
+fourteen-example = refl
+
+pub minimum :
+    parse (bytes "a/b/1\n")
+      ≡ some (bytes "a", bytes "b", bytes "1")
+minimum = refl
+
+pub maximum :
+    parse (bytes "A-1/Repo._-9/2147483647\n")
+      ≡ some (bytes "A-1", bytes "Repo._-9", bytes "2147483647")
+maximum = refl
+
+pub owner-limit :
+    parse (bytes "123456789012345678901234567890123456789/r/1\n")
+      ≡ some (bytes "123456789012345678901234567890123456789",
+              bytes "r", bytes "1")
+owner-limit = refl
+
+pub owner-too-long :
+    parse (bytes "1234567890123456789012345678901234567890/r/1\n")
+      ≡ none
+owner-too-long = refl
+
+pub owner-underscore :
+    parse (bytes "a_b/r/1\n") ≡ none
+owner-underscore = refl
+
+pub empty-owner :
+    parse (bytes "/r/1\n") ≡ none
+empty-owner = refl
+
+pub empty-repo :
+    parse (bytes "a//1\n") ≡ none
+empty-repo = refl
+
+pub dot :
+    parse (bytes "a/./1\n") ≡ none
+dot = refl
+
+pub dot-dot :
+    parse (bytes "a/../1\n") ≡ none
+dot-dot = refl
+
+pub padded :
+    parse (bytes "a/b/01\n") ≡ none
+padded = refl
+
+pub zero :
+    parse (bytes "a/b/0\n") ≡ none
+zero = refl
+
+pub too-big :
+    parse (bytes "a/b/2147483648\n") ≡ none
+too-big = refl
+
+pub signed :
+    parse (bytes "a/b/+1\n") ≡ none
+signed = refl
+
+pub trailing :
+    parse (bytes "a/b/1\nX") ≡ none
+trailing = refl
+
+pub missing-lf :
+    parse (bytes "a/b/1") ≡ none
+missing-lf = refl
+
+pub crlf :
+    parse (bytes "a/b/1\r\n") ≡ none
+crlf = refl
+
+pub extra-component :
+    parse (bytes "a/b/1/2\n") ≡ none
+extra-component = refl
+
+pub old-selector :
+    parse (bytes "awesome-8\n") ≡ none
+old-selector = refl
+
+-- ---- Compare the two original examples with the HTTPS specification
+
+abbrev header : Bytes → Bytes → Header
+header name value =
+    (record { now = name }, record { now = value })
+
+abbrev headers : List Header
+headers =
+    [ header (bytes "User-Agent") (bytes "rattle-mcp-server"),
+      header (bytes "Accept") (bytes "application/vnd.github+json"),
+      header (bytes "X-GitHub-Api-Version") (bytes "2022-11-28") ]
+
+abbrev address : Bool → Bytes
+address true =
+    bytes "https://api.github.com/repos/mikamika06/awesome-rattle/pulls/8"
+address false =
+    bytes "https://api.github.com/repos/anthropics/rattle/pulls/14"
+
+abbrev host : Bytes
+host = bytes "api.github.com"
+
+abbrev parts : Bool → Parts
+parts true =
+    pack host host 443
+      (bytes "/repos/mikamika06/awesome-rattle/pulls/8") none
+parts false =
+    pack host host 443
+      (bytes "/repos/anthropics/rattle/pulls/14") none
+
+abbrev fixture : Bool → Bytes
+fixture true = eight-wire
+fixture false = fourteen-wire
+
+abbrev get : Option Parts → Option Bytes
+get none = none
+get (some u) = build false u headers []
+
+pub parsed : (n : Bool)
+    → parse_url (address n) ≡ some (parts n)
+parsed true = refl
+parsed false = refl
+
+pub admitted : (n : Bool)
+    → accepts false (parts n) headers [] ≡ true
+admitted true = refl
+admitted false = refl
+
+pub serialized : (n : Bool)
+    → head false (parts n) 0 headers ++ [] ≡ fixture n
+serialized true = refl
+serialized false = refl
+
+pub built : (n : Bool)
+    → build false (parts n) headers [] ≡ some (fixture n)
+built n =
+    ap (λ (ok : Bool).
+          cond ok
+            (some (head false (parts n) 0 headers ++ []))
+            none)
+      (admitted n)
+    ∙ ap some (serialized n)
+
+pub https-example : (n : Bool)
+    → get (parse_url (address n)) ≡ some (fixture n)
+https-example n =
+    ap get (parsed n) ∙ built n
+
+-- ---- Derive the external contract from the computational result
+
+expected-frame : (input : Bytes) (t : Args)
+    → Frame input t
+    → expected input ≡ some (wire t.0 t.1 t.2)
+expected-frame input t frame =
+    ap erase (planned input t frame)
+
+produced :
+    (input : Bytes) (p : Option Args)
+    → parse input ≡ p
+    → (output : Bytes)
+    → erase (make p) ≡ some output
+    → Accept input output
+unfolding Accept
+produced _ none _ output e =
+    absurd (none-ne-some output e)
+produced input (some t) hit output e =
+    (t, sound input t hit,
+     sym (some-injective (wire t.0 t.1 t.2) output e))
+
+pub contract : (input : Bytes) (result : Option Bytes)
+    → expected input ≡ result
+    → Correct input result
+unfolding Correct Accept
+contract input none denied = λ output witness.
+    none-ne-some (wire witness.0.0 witness.0.1 witness.0.2)
+      (sym denied ∙ expected-frame input witness.0 witness.1)
+contract input (some output) hit =
+    produced input (parse input) refl output hit
+
+pub exact : (input : Bytes) (t : Args) (result : Option Bytes)
+    → Frame input t
+    → Correct input result
+    → result ≡ some (wire t.0 t.1 t.2)
+unfolding Correct Accept
+exact input t none frame denied =
+    absurd (denied (wire t.0 t.1 t.2) (t, frame, refl))
+exact input t (some output) frame (other, other-frame, same) =
+    let identical = unique input other t other-frame frame in
+    ap some
+      (same ∙ ap (λ x. wire x.0 x.1 x.2) identical)
+
+pub malformed : (input : Bytes) (result : Option Bytes)
+    → ((t : Args) → ¬ (Frame input t))
+    → Correct input result
+    → result ≡ none
+unfolding Correct Accept
+malformed input none denied actual = refl
+malformed input (some output) denied (t, frame, same) =
+    absurd (denied t frame)
+
+pub eight-accepted :
+    Correct eight-input (some eight-wire)
+eight-accepted =
+    contract eight-input (some eight-wire) (ap erase eight-example)
+
+pub fourteen-accepted :
+    Correct fourteen-input (some fourteen-wire)
+fourteen-accepted =
+    contract fourteen-input (some fourteen-wire)
+      (ap erase fourteen-example)
+
+-- ---- Consequences of the actual executable relation
+
+pub exit-accepted :
+    (input : Bytes) (t : Args) (output : Bytes) (status : ℕ)
+    → Frame input t
+    → Exit status input output
+    → (status ≡ 0) × (output ≡ wire t.0 t.1 t.2)
+unfolding Correct
+exit-accepted input t output status frame (inl (ok, actual)) =
+    (ok, some-injective output (wire t.0 t.1 t.2)
+      (exact input t (some output) frame actual))
+exit-accepted input t output status frame
+    (inr (invalid, empty, denied)) =
+    absurd (none-ne-some (wire t.0 t.1 t.2)
+      (exact input t none frame denied))
+
+pub exit-rejected :
+    (input output : Bytes) (status : ℕ)
+    → ((t : Args) → ¬ (Frame input t))
+    → Exit status input output
+    → (status ≡ 2) × (output ≡ [])
+unfolding Correct Accept
+exit-rejected input output status denied
+    (inl (ok, (t, frame, same))) =
+    absurd (denied t frame)
+exit-rejected input output status denied
+    (inr (invalid, empty, refused)) =
+    (invalid, empty)

@@ -1,0 +1,15 @@
+# SPDX-License-Identifier: Apache-2.0
+
+load("@rattle//bazel:rules.bzl", "rattle_binary")
+
+rattle_binary(
+    name = "plan",
+    proved = True,
+    deps = [
+        "//outbound:outbound",
+        "//request:request",
+        "//url:url",
+        "@rattle//examples/zlib/cli:cli",
+        "@rattle//library/std",
+    ],
+)

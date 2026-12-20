@@ -54,6 +54,17 @@ Try the same file with the other name. Even a perfectly valid PR 8 record must y
 
 Python still handles the MCP request, chooses the file and limits the read. In strict mode it forwards the requested name, a line feed and the unchanged file bytes. It does not decode the file or supply a separate expected number. The [projector](project/src/main.rt) checks the name and the JSON together. Its [literal examples](project/proofs/Witnesses.antt) include both valid names and both ways to mix them up. Python passes successful packets to the renderer. Checking the PR number cannot establish that a file came from GitHub or the right repository.
 
+## Plan the GitHub request offline
+
+A separate checked program, `plan`, turns one line such as `anthropics/rattle/14` into the exact HTTP request a live client would send to `api.github.com`. It sends nothing. It reuses the `url` and `request` crates of [rattle-https-tls](https://github.com/martinshane/rattle-https-tls), which the [importer](scripts/verify_https.py) reads from a pinned commit of a local clone.
+
+```bash
+git clone --no-checkout https://github.com/martinshane/rattle-https-tls.git .local/https
+HTTPS_DIR=.local/https MUTATIONS=1 bash verify.sh
+```
+
+The proof covers every supported owner, repository and number, not just the two examples. Anything else produces no request. See [the design notes](DESIGN.md#offline-request-planner) for the accepted names and [the eighteen proof-breaking changes](MUTATIONS.md#request-planner-checks). The MCP tool itself still reads the two offline snapshots.
+
 ## What both versions check
 
 The three ASCII bytes encode state, merge flag and presence of a valid merge time. Extraction by Python in the reference path is tested, not proved.

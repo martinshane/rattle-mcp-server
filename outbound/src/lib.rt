@@ -1,0 +1,228 @@
+// SPDX-License-Identifier: Apache-2.0
+//
+// First-delimiter search and ASCII scans adapted from
+// martinshane/rattle-https-tls url/src/scan.rt,
+// url/src/fields.rt and request/src/fields.rt.
+// Byte construction follows request/src/wire.rt.
+// Source revision 55aeaec520671e8db30a32089fd739899f76eb2f.
+
+//! Exact public GitHub pull-request planning.
+//! The returned number is borrowed from the validated input.
+//! No transport or response handling is performed here.
+
+#![targets("x86_64-linux")]
+
+use core::slice::words::find_byte;
+use url::Url;
+
+ghost {
+    from Rattle.url.specs use empty, every, split
+};
+
+/// Fixed transport origin for the live client. The pinned transport,
+/// rattle-https-tls tls::fetch, reads only this URL's host and effective port.
+#[total]
+pub fn origin() -> Option<Url<'static>>
+    ensures { result ≡ specs.origin }
+{
+    url::parse("https://api.github.com/")
+}
+
+#[total]
+fn same(left: &[u8], right: &[u8]) -> bool
+    ensures { result ≡ specs.same left.now right.now }
+{
+    left == right
+}
+
+#[total]
+fn empty_bytes(input: &[u8]) -> bool
+    ensures { result ≡ empty input.now }
+{
+    input.is_empty()
+}
+
+#[total]
+fn split_around(bytes: &[u8], index: usize) -> (&[u8], &[u8])
+    requires { index < length bytes.now }
+    ensures before { result.0.now ≡ take index bytes.now }
+    ensures after { result.1.now ≡ drop 1 (drop index bytes.now) }
+{
+    let (before, rest) = bytes.split_at(index);
+    (before, rest.split_at(1).1)
+}
+
+/// The separator is required and consumed exactly once.
+#[total]
+fn cut(bytes: &[u8], wanted: u8) -> Option<(&[u8], &[u8])>
+    ensures {
+        elim result [
+          | Some it ↦
+              split wanted bytes.now ≡ (it.0.now, Some it.1.now)
+          | None ↦
+              split wanted bytes.now ≡ (bytes.now, None)
+        ]
+    }
+{
+    Some(split_around(bytes, find_byte(wanted, bytes)?))
+}
+
+#[total]
+fn owner_byte(b: u8) -> bool
+    ensures { result ≡ specs.owner_byte b }
+{
+    b.is_ascii_alphanumeric() || b == b'-'
+}
+
+#[total]
+fn repo_byte(b: u8) -> bool
+    ensures { result ≡ specs.repo_byte b }
+{
+    owner_byte(b) || b == b'.' || b == b'_'
+}
+
+#[total]
+fn owner_chars(input: &[u8]) -> bool
+    ensures { result ≡ every specs.owner_byte input.now }
+{
+    for &b in input {
+        if !owner_byte(b) {
+            return false;
+        }
+    }
+    true
+}
+
+#[total]
+fn repo_chars(input: &[u8]) -> bool
+    ensures { result ≡ every specs.repo_byte input.now }
+{
+    for &b in input {
+        if !repo_byte(b) {
+            return false;
+        }
+    }
+    true
+}
+
+#[total]
+fn owner_ok(input: &[u8]) -> bool
+    ensures { result ≡ specs.owner_ok input.now }
+{
+    input.len() > 0 && input.len() <= 39 && owner_chars(input)
+}
+
+#[total]
+fn repo_ok(input: &[u8]) -> bool
+    ensures { result ≡ specs.repo_ok input.now }
+{
+    input.len() > 0
+        && input.len() <= 100
+        && !same(input, b".")
+        && !same(input, b"..")
+        && repo_chars(input)
+}
+
+#[total]
+fn leading(input: &[u8]) -> bool
+    ensures { result ≡ specs.leading input.now }
+{
+    match input.split_first() {
+        None => return false,
+        Some((b, _)) => return *b != b'0',
+    }
+}
+
+/// Every accepted prefix is at most 2147483647.
+/// The next intermediate value fits in u64.
+#[total]
+fn digits(input: &[u8]) -> bool
+    ensures { result ≡ specs.digits 0 input.now }
+{
+    let mut number = 0u64;
+
+    for &b in input {
+        if !b.is_ascii_digit() {
+            return false;
+        }
+
+        let next = number * 10 + (b - b'0') as u64;
+        if next > 2147483647 {
+            return false;
+        }
+        number = next;
+    }
+
+    true
+}
+
+#[total]
+fn number_ok(input: &[u8]) -> bool
+    ensures { result ≡ specs.number_ok input.now }
+{
+    input.len() <= 10 && leading(input) && digits(input)
+}
+
+#[total]
+fn valid(owner: &[u8], repo: &[u8], number: &[u8]) -> bool
+    ensures { result ≡ specs.valid owner.now repo.now number.now }
+{
+    owner_ok(owner) && repo_ok(repo) && number_ok(number)
+}
+
+/// Return the original three slices without normalization.
+#[total]
+fn parse(input: &[u8]) -> Option<(&[u8], &[u8], &[u8])>
+    ensures {
+        elim result [
+          | Some it ↦
+              specs.parse input.now
+                ≡ Some (it.0.now, it.1.now, it.2.now)
+          | None ↦ specs.parse input.now ≡ None
+        ]
+    }
+{
+    let (owner, rest) = cut(input, b'/')?;
+    let (repo, last) = cut(rest, b'/')?;
+    let (number, tail) = cut(last, b'\n')?;
+
+    if !empty_bytes(tail) {
+        return None;
+    }
+    if !valid(owner, repo, number) {
+        return None;
+    }
+
+    Some((owner, repo, number))
+}
+
+/// Private serializer. Only prepare exposes the constructed request.
+#[total]
+fn wire(owner: &[u8], repo: &[u8], number: &[u8]) -> Vec<u8>
+    ensures { result ≡ specs.wire owner.now repo.now number.now }
+{
+    let mut out = Vec::with_capacity(384);
+    out.extend_from_bytes(b"GET /repos/");
+    out.extend_from_bytes(owner);
+    out.extend_from_bytes(b"/");
+    out.extend_from_bytes(repo);
+    out.extend_from_bytes(b"/pulls/");
+    out.extend_from_bytes(number);
+    out.extend_from_bytes(b" HTTP/1.1\r\nHost: api.github.com\r\nConnection: close\r\nAccept-Encoding: identity\r\nUser-Agent: rattle-mcp-server\r\nAccept: application/vnd.github+json\r\nX-GitHub-Api-Version: 2022-11-28\r\n\r\n");
+    out
+}
+
+/// A single validated source supplies both the request and the ticket.
+#[total]
+pub fn prepare(input: &[u8]) -> Option<(Vec<u8>, &[u8])>
+    ensures {
+        elim result [
+          | Some it ↦
+              specs.prepared input.now ≡ Some (it.0, it.1.now)
+          | None ↦ specs.prepared input.now ≡ None
+        ]
+    }
+{
+    let (owner, repo, number) = parse(input)?;
+    Some((wire(owner, repo, number), number))
+}

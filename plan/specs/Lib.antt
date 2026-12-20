@@ -1,0 +1,37 @@
+-- SPDX-License-Identifier: Apache-2.0
+--
+-- The executable's external contract refers directly to the
+-- independent whole-line grammar and literal concatenation.
+
+from Prim.Native.Nat use ℕ
+from Rattle.outbound.specs use Args, Bytes, Frame, prepared, wire
+from std.List use []
+from std.Logic use ◌⊎◌
+from std.Option use Option, none, some
+from std.Path use ◌≡◌
+
+unfoldable pub Accept : Bytes → Bytes → Type 0
+Accept input output =
+    (t : Args)
+    × Frame input t
+    × (output ≡ wire t.0 t.1 t.2)
+
+unfoldable pub Correct : Bytes → Option Bytes → Type 0
+Correct input none =
+    (output : Bytes) → ¬ (Accept input output)
+Correct input (some output) =
+    Accept input output
+
+abbrev pub Exit : ℕ → Bytes → Bytes → Type 0
+Exit status input output =
+    ((status ≡ 0) × Correct input (some output))
+    ⊎ ((status ≡ 2) × (output ≡ []) × Correct input none)
+
+-- The offline consumer discards the separately returned ticket.
+
+abbrev pub erase : Option (Bytes × Bytes) → Option Bytes
+erase none = none
+erase (some p) = some p.0
+
+abbrev pub expected : Bytes → Option Bytes
+expected input = erase (prepared input)

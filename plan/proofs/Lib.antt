@@ -1,0 +1,36 @@
+-- Copyright 2026 Anthropic PBC
+-- SPDX-License-Identifier: Apache-2.0
+--
+-- Adapted from Rattle's examples/zlib/decompress and
+-- the local project/proofs/Lib.antt.
+
+from RattleGenerated.Prelude use ThisTarget
+mod proofs {𝓁} ⦃this_target : ThisTarget⦄ where
+
+mod Guarantee
+mod Witnesses
+
+from Rattle.core.specs.Lemmas.Auto use auto
+use Rattle.plan.crate.needs {𝓁} as needs
+from Rattle.plan.crate.proofs.Witnesses use contract
+from Rattle.std.specs.Lemmas.Claims use only_own
+
+pub ruleset default_tactic = (auto)
+
+pub answer-returns : needs.answer-returns-goal
+answer-returns known =
+    contract known.args.input.now
+      known.only_request.result
+      known.only_request.ensures.value
+
+pub main-returns-else-read_input : needs.main-returns-else-read_input-goal
+main-returns-else-read_input known _ ends =
+    record { plain = tt; io = rw (only_own ends) grind }
+
+pub main-returns-else-answer : needs.main-returns-else-answer-goal
+main-returns-else-answer known _ ends =
+    record { plain = tt; io = rw (only_own ends) grind }
+
+pub main-returns : needs.main-returns-goal
+main-returns known _ ends =
+    record { plain = tt; io = rw (only_own ends) grind }
