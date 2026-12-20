@@ -1,152 +1,225 @@
-"""Offline stdio subset; see DESIGN.md for proof and protocol boundaries."""
+# SPDX-License-Identifier: Apache-2.0
+"""Single-tool MCP stdio adapter for public GitHub pull requests."""
 
 import json
+import re
 import subprocess
 import sys
 from collections import deque
 from pathlib import Path
 from time import monotonic
 
-from policy import CAP, decode, project
+from policy import CAP, decode
 
 VERSION = "2025-11-25"
-CASES = {"awesome-8": ("awesome-8.json", 8), "rattle-14": ("rattle-14.json", 14)}
+SUPPORTED = frozenset((VERSION, "2025-06-18"))
+ID_WINDOW = 4096
+ROOT = Path(__file__).resolve().parent
+
+LIVE_TIMEOUT = 25
+RENDER_TIMEOUT = 4
+
+OWNER = re.compile(r"[A-Za-z0-9-]{1,39}")
+REPO = re.compile(r"[A-Za-z0-9._-]{1,100}")
+
 TOOL = {
     "name": "pr_status",
-    "description": "Classify an offline public PR snapshot. This does not query GitHub.",
+    "description": (
+        "Query api.github.com without credentials for a public GitHub "
+        "pull request. Returns open, closed_unmerged, or merged."
+    ),
     "inputSchema": {
         "type": "object",
-        "properties": {"snapshot": {"type": "string", "enum": list(CASES)}},
-        "required": ["snapshot"],
+        "properties": {
+            "owner": {
+                "type": "string",
+                "pattern": "^[A-Za-z0-9-]{1,39}$",
+            },
+            "repo": {
+                "type": "string",
+                "pattern": "^[A-Za-z0-9._-]{1,100}$",
+                "not": {"enum": [".", ".."]},
+            },
+            "number": {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 2147483647,
+            },
+        },
+        "required": ["owner", "repo", "number"],
         "additionalProperties": False,
     },
-    "annotations": {"readOnlyHint": True, "openWorldHint": False},
-}
-HELLO = {
-    "protocolVersion": VERSION,
-    "serverInfo": {"name": "pr-status-offline", "version": "0.1.0"},
-    "capabilities": {"tools": {"listChanged": False}},
+    "annotations": {
+        "readOnlyHint": True,
+        "openWorldHint": True,
+    },
 }
 
+HELLO = {
+    "serverInfo": {"name": "rattle-mcp-server", "version": "0.1.0"},
+    "capabilities": {"tools": {"listChanged": False}},
+}
 
 ERRORS = {
     -32700: "Invalid frame",
     -32600: "Invalid request",
     -32601: "Unknown method",
-    -32603: "Internal error",
     -32602: "Invalid parameters",
+    -32603: "Internal error",
     -32002: "Initialize first",
+}
+
+FAILURES = {
+    2: "invalid_arguments",
+    3: "not_found",
+    4: "rate_limited",
+    5: "unavailable",
 }
 
 
 def error(code, rid=None):
-    msg = {"jsonrpc": "2.0", "error": {"code": code, "message": ERRORS[code]}}
-    if rid is not None:
-        msg["id"] = rid
-    return msg
+    return {
+        "jsonrpc": "2.0",
+        "id": rid,
+        "error": {"code": code, "message": ERRORS[code]},
+    }
 
 
 def text(value, failed=False):
     return {"content": [{"type": "text", "text": value}], "isError": failed}
 
 
-ROOT = Path(__file__).resolve().parent
-# Validate the exact result bytes before passing them to the envelope encoder.
 ALLOWED = frozenset(
     json.dumps(text(label), separators=(",", ":")).encode("ascii")
     for label in ("open", "closed_unmerged", "merged")
 )
 
 
-def classify(raw, expected_number):
-    # A single configured executable; no user-supplied commands, arguments or paths.
-    return render(project(raw, expected_number))
+def planner_line(args):
+    if type(args) is not dict or set(args) != {"owner", "repo", "number"}:
+        raise ValueError("arguments")
+
+    owner = args["owner"]
+    repo = args["repo"]
+    number = args["number"]
+
+    if (
+        type(owner) is not str
+        or OWNER.fullmatch(owner) is None
+        or type(repo) is not str
+        or REPO.fullmatch(repo) is None
+        or repo in (".", "..")
+        or type(number) is not int
+        or not 1 <= number <= 2147483647
+    ):
+        raise ValueError("arguments")
+
+    return f"{owner}/{repo}/{number}\n".encode("ascii")
 
 
-def profile_packet(selector, raw):
-    # Pass the requested name verbatim, never a number inferred from the file.
-    # The fixed selector + LF header is outside the snapshot's byte budget.
-    status = subprocess.run(
-        [str(ROOT / "pr-project")],
-        input=selector.encode("ascii") + b"\n" + raw,
+def child(name, data, timeout):
+    return subprocess.run(
+        [str(ROOT / name)],
+        input=data,
         capture_output=True,
-        timeout=4,
+        timeout=timeout,
         env={},
         check=False,
     )
-    if status.returncode == 2 and not status.stdout and not status.stderr:
-        raise ValueError("unsupported record")
-    packet = status.stdout
-    if (
-        status.returncode
-        or status.stderr
-        or len(packet) != 3
-        or packet[0] not in b"oc"
-        or packet[1] not in b"01"
-        or packet[2] not in b"01"
-    ):
-        raise RuntimeError("invalid projection")
-    return packet
 
 
 def render(packet):
-    status = subprocess.run(
-        [str(ROOT / "pr-render")], input=packet, capture_output=True, timeout=4, env={}, check=False
-    )
-    if status.returncode == 2 and not status.stdout and not status.stderr:
-        raise ValueError("invalid status")
-    if status.returncode or status.stderr or status.stdout not in ALLOWED:
-        raise RuntimeError("invalid child response")
-    return json.loads(status.stdout)
+    result = child("pr-render", packet, RENDER_TIMEOUT)
+    if result.returncode or result.stderr or result.stdout not in ALLOWED:
+        return text("unavailable", True)
+    return json.loads(result.stdout)
 
 
-def call(args, *, profile=False):
-    selector = args.get("snapshot")
-    if set(args) != {"snapshot"} or not isinstance(selector, str) or selector not in CASES:
-        return text("invalid_snapshot", True)
+def call(args, *, rate=None):
     try:
-        filename, number = CASES[selector]
-        with (ROOT / filename).open("rb") as src:
-            raw = src.read(CAP + 1)
-        if profile:
-            if len(raw) > CAP:
-                raise ValueError("size")
-            return render(profile_packet(selector, raw))
-        return classify(decode(raw), number)
-    except (KeyError, ValueError):
+        line = planner_line(args)
+    except ValueError:
+        return text("invalid_arguments", True)
+
+    if rate is not None and not rate.take(monotonic()):
+        return text("rate_limited", True)
+
+    try:
+        live = child("pr-live", line, LIVE_TIMEOUT)
+
+        # Failed processes contribute no usable output.
+        if live.returncode:
+            return text(FAILURES.get(live.returncode, "unavailable"), True)
+
+        packet = live.stdout
+        if (
+            live.stderr
+            or len(packet) != 3
+            or packet[0] not in b"oc"
+            or packet[1] not in b"01"
+            or packet[2] not in b"01"
+        ):
+            return text("unavailable", True)
+
+        # Preserve contradictory facts for the checked renderer.
+        return render(packet)
+
+    except (OSError, subprocess.SubprocessError):
         return text("unavailable", True)
 
 
 class Rate:
-    """Per-session rolling window for tools/call, including invalid arguments."""
+    """Rolling per-session limits on attempted native lookups."""
 
     def __init__(self):
-        self.starts = deque()
+        self.minute = deque()
+        self.hour = deque()
 
     def take(self, now):
-        while self.starts and self.starts[0] <= now - 1.0:
-            self.starts.popleft()
-        if len(self.starts) >= 12:
+        while self.minute and self.minute[0] <= now - 60:
+            self.minute.popleft()
+        while self.hour and self.hour[0] <= now - 3600:
+            self.hour.popleft()
+
+        if len(self.minute) >= 8 or len(self.hour) >= 48:
             return False
-        self.starts.append(now)
+
+        self.minute.append(now)
+        self.hour.append(now)
         return True
 
 
 class Session:
-    def __init__(self, *, profile=False):
-        self.profile = profile
+    def __init__(self):
         self.phase = "start"
+        self.version = None
         self.used = set()
+        self.order = deque()
         self.rate = Rate()
+
+    def remember(self, rid):
+        """Reject recent duplicates without imposing a session lifetime."""
+        if rid in self.used:
+            return False
+
+        if len(self.order) == ID_WINDOW:
+            self.used.remove(self.order.popleft())
+
+        self.used.add(rid)
+        self.order.append(rid)
+        return True
 
     def handle(self, msg):
         if not isinstance(msg, dict):
             return error(-32600)
+
         rid = msg.get("id")
         if msg.get("jsonrpc") != "2.0" or not isinstance(msg.get("method"), str):
             return error(-32600, rid if type(rid) in (int, str) else None)
+
         method = msg["method"]
         params = msg.get("params", {})
+
         if "id" not in msg:
             if (
                 method == "notifications/initialized"
@@ -158,18 +231,24 @@ class Session:
             ):
                 self.phase = "ready"
             return None
+
         if not (
             (type(rid) is int and abs(rid) < 2**53)
             or (isinstance(rid, str) and len(rid.encode()) <= 128)
         ):
             return error(-32600, rid if type(rid) in (int, str) else None)
-        if rid in self.used or len(self.used) >= 4096:
+
+        if not self.remember(rid):
             return error(-32600, rid)
-        self.used.add(rid)
-        if method.startswith("notifications/") or set(msg) - {"jsonrpc", "method", "params", "id"}:
+
+        if method.startswith("notifications/") or set(msg) - {
+            "jsonrpc", "method", "params", "id"
+        }:
             return error(-32600, rid)
+
         if not isinstance(params, dict) or not isinstance(params.get("_meta", {}), dict):
             return error(-32602, rid)
+
         if method == "initialize":
             if self.phase != "start":
                 return error(-32600, rid)
@@ -181,16 +260,24 @@ class Session:
                 or not all(isinstance(who.get(k), str) for k in ("name", "version"))
             ):
                 return error(-32602, rid)
+
+            requested = params["protocolVersion"]
+            chosen = requested if requested in SUPPORTED else VERSION
+            self.version = chosen
             self.phase = "waiting"
-            result = HELLO
+            result = {**HELLO, "protocolVersion": chosen}
+
         elif method == "ping":
             result = {}
+
         elif self.phase != "ready":
             return error(-32002, rid)
+
         elif method == "tools/list":
             if set(params) - {"_meta"}:
                 return error(-32602, rid)
             result = {"tools": [TOOL]}
+
         elif method == "tools/call":
             args = params.get("arguments", {})
             if (
@@ -199,21 +286,18 @@ class Session:
                 or set(params) - {"name", "arguments", "_meta"}
             ):
                 return error(-32602, rid)
-            try:
-                result = (
-                    call(args, profile=self.profile)
-                    if self.rate.take(monotonic())
-                    else text("rate_limited", True)
-                )
-            except (RuntimeError, OSError, subprocess.SubprocessError):
-                return error(-32603, rid)
+
+            result = call(args, rate=self.rate)
+
         else:
             return error(-32601, rid)
+
         return {"jsonrpc": "2.0", "id": rid, "result": result}
 
 
-def serve(source, sink, *, profile=False):
-    session = Session(profile=profile)
+def serve(source, sink):
+    session = Session()
+
     while line := source.readline(CAP + 2):
         if not line.endswith(b"\n"):
             while line and not line.endswith(b"\n"):
@@ -226,13 +310,18 @@ def serve(source, sink, *, profile=False):
                 reply = error(-32700)
             else:
                 reply = session.handle(message)
+
         if reply is not None:
-            payload = json.dumps(reply, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
+            payload = json.dumps(
+                reply,
+                separators=(",", ":"),
+                ensure_ascii=False,
+            ).encode("utf-8")
             sink.write(payload + b"\n")
             sink.flush()
 
 
 if __name__ == "__main__":
-    if sys.argv[1:] not in ([], ["--six-field"]):
+    if sys.argv[1:]:
         sys.exit(2)
-    serve(sys.stdin.buffer, sys.stdout.buffer, profile=bool(sys.argv[1:]))
+    serve(sys.stdin.buffer, sys.stdout.buffer)

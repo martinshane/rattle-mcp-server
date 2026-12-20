@@ -1,0 +1,24 @@
+# SPDX-License-Identifier: Apache-2.0
+#
+# Foreign linkage follows martinshane/rattle-https-tls
+# demo/get/BUILD.bazel at 55aeaec520671e8db30a32089fd739899f76eb2f.
+
+load("@rattle//bazel:rules.bzl", "rattle_binary")
+
+rattle_binary(
+    name = "live",
+    proved = True,
+    cc_deps = [],
+    foreign_stack = 1 << 20,
+    axioms = ["tls::ffi::https_exchange"],
+    deps = [
+        "//exchange:exchange",
+        "//outbound:outbound",
+        "//projection:projection",
+        "//response:response",
+        "//tls:tls",
+        "//url:url",
+        "@rattle//examples/zlib/cli:cli",
+        "@rattle//library/std",
+    ],
+)

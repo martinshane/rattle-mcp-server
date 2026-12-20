@@ -1,0 +1,181 @@
+// SPDX-License-Identifier: Apache-2.0
+//
+// Adapted from martinshane/rattle-https-tls
+// response/src/scan.rt and response/src/fields.rt at
+// 55aeaec520671e8db30a32089fd739899f76eb2f.
+// Those scanners in turn credit martinshane/rattle-web.
+//
+// The original scanner modules are private. Their public mathematical
+// definitions remain the specifications of these operations.
+
+use core::slice::words::find_byte;
+
+ghost { use Rattle.response.specs as http };
+ghost { from Rattle.core.specs.Sequences.Search use starts_with };
+ghost { from std.List use reverse };
+
+#[total]
+pub fn empty(input: &[u8]) -> bool
+    ensures { result ≡ http.empty input.now }
+{
+    input.is_empty()
+}
+
+#[total]
+pub fn same(left: &[u8], right: &[u8]) -> bool
+    ensures { result ≡ http.same left.now right.now }
+{
+    left == right
+}
+
+#[total]
+fn prefix(input: &[u8], needle: &[u8]) -> bool
+    ensures { result ≡ starts_with eqb input.now needle.now }
+    ensures fits {
+        result ≡ true → length needle.now ≤ length input.now
+    }
+{
+    input.starts_with(needle)
+}
+
+#[total]
+fn split_around(
+    bytes: &[u8],
+    index: usize,
+) -> (&[u8], &[u8])
+    requires { index < length bytes.now }
+    ensures before { result.0.now ≡ take index bytes.now }
+    ensures after { result.1.now ≡ drop 1 (drop index bytes.now) }
+{
+    let (before, rest) = bytes.split_at(index);
+    (before, rest.split_at(1).1)
+}
+
+#[total]
+pub fn cut(
+    bytes: &[u8],
+    wanted: u8,
+) -> Option<(&[u8], &[u8])>
+    ensures {
+        elim result [
+          | Some it ↦
+              (http.cut wanted bytes.now
+                ≡ Some (it.0.now, it.1.now))
+              × (http.contains wanted bytes.now ≡ true)
+              × (bytes.now ≡ it.0.now ++ wanted ∷ it.1.now)
+          | None ↦
+              (http.cut wanted bytes.now ≡ None)
+              × (http.contains wanted bytes.now ≡ false)
+        ]
+    }
+{
+    Some(split_around(bytes, find_byte(wanted, bytes)?))
+}
+
+#[total]
+fn has(bytes: &[u8], wanted: u8) -> bool
+    ensures { result ≡ http.contains wanted bytes.now }
+{
+    match cut(bytes, wanted) {
+        Some(_) => true,
+        None => false,
+    }
+}
+
+#[total]
+pub fn line(input: &[u8]) -> Option<(&[u8], &[u8])>
+    ensures {
+        elim result [
+          | Some it ↦ http.line input.now ≡ Some (it.0.now, it.1.now)
+          | None ↦ http.line input.now ≡ None
+        ]
+    }
+{
+    let (row, rest) = cut(input, b'\r')?;
+
+    if has(row, b'\n') || !prefix(rest, b"\n") {
+        return None;
+    }
+
+    Some((row, rest.split_at(1).1))
+}
+
+#[total]
+fn ows(b: u8) -> bool
+    ensures { result ≡ http.ows b }
+{
+    b == b' ' || b == b'\t'
+}
+
+#[total]
+fn left(input: &[u8]) -> &[u8]
+    ensures { result.now ≡ http.left_trim input.now }
+{
+    let mut rest = input;
+
+    'strip: loop {
+        let Some((b, later)) = rest.split_first() else {
+            return rest;
+        };
+
+        if !ows(*b) {
+            return rest;
+        }
+
+        rest = later;
+    }
+}
+
+#[total]
+fn right(input: &[u8]) -> &[u8]
+    ensures {
+        reverse result.now ≡ http.left_trim (reverse input.now)
+    }
+{
+    let mut rest = input;
+
+    'strip: loop {
+        let Some((b, earlier)) = rest.split_last() else {
+            return rest;
+        };
+
+        if !ows(*b) {
+            return rest;
+        }
+
+        rest = earlier;
+    }
+}
+
+#[total]
+pub fn trim(input: &[u8]) -> &[u8]
+    ensures { result.now ≡ http.trim input.now }
+{
+    right(left(input))
+}
+
+#[total]
+pub fn same_name(left: &[u8], right: &[u8]) -> bool
+    ensures { result ≡ http.same_name left.now right.now }
+{
+    let mut a = left;
+    let mut b = right;
+
+    'compare: loop {
+        match a.split_first() {
+            None => return empty(b),
+            Some((x, xs)) => {
+                let Some((y, ys)) = b.split_first() else {
+                    return false;
+                };
+
+                if !x.eq_ignore_ascii_case(y) {
+                    return false;
+                }
+
+                a = xs;
+                b = ys;
+            }
+        }
+    }
+}

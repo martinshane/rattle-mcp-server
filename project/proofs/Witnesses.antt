@@ -1,21 +1,31 @@
 -- SPDX-License-Identifier: Apache-2.0
 --
--- ASCII-to-UTF-8 proof follows the public core lemma used
--- by Coilson's TextLaws.antt.
+-- Independent raw examples and expected packets.
+-- ASCII proof follows the original projector and Coilson's TextLaws.
 
 from Prim.Native.Nat use suc, zero, ℕ, ◌<◌
 from Rattle.coilson.specs.Read use AreUtf8, read
+from Rattle.coilson.types use
+    Bool as Truth, Null, String as Str, tree-Json as Json
 from Rattle.core.specs.Lemmas.Text.Characters use utf8_of_ascii
 from Rattle.core.specs.Text.Utf8 use IsUtf8
-from Rattle.project.crate.proofs.Profile use framed, reject-cross
-from Rattle.project.specs use
-    Accept, Bytes, Correct, Document, Exit, members, profile, row
+from Rattle.project.crate.proofs.Orders use
+    duplicate-root, invalid-time-raw, missing-root,
+    raw-independent-times, wrong-number
+from Rattle.project.crate.proofs.Profile use
+    framed, valid-prefix
+from Rattle.project.specs use Accept, Correct, Exit, Valid, frame
+from Rattle.projection.specs use
+    Bytes, Document, Pair, Profile, as_object, facts, members,
+    numeral, row, tree, values
+from Rattle.projection.specs.Laws use profile-document
 from native.Bool use ltb
-from native.List use get_elem?, length
-from std.Bool use Bool, false, false≢true, true, true≢false, ◌&&◌
+from native.List use get_elem?
+from std.Bool use
+    Bool, false, true, ◌&&◌
 from std.List use List, [], ◌++◌, ◌∷◌
 from std.Logic use inl, inr
-from std.Option use none, some
+from std.Option use Option, none, some
 from std.Path use refl, ◌≡◌
 from text.TextBytes use bytes
 
@@ -37,135 +47,311 @@ ascii-utf8 xs good =
     utf8_of_ascii xs λ i byte small at.
       ascii-at xs good i byte at
 
--- A shared proof for the fixed keys and facts of the two PR 8 witnesses.
+abbrev h8 : Bytes
+h8 = bytes "mikamika06/awesome-rattle/8"
 
-pub valid-example : (t b : Bytes)
-    → IsUtf8 t → IsUtf8 b
-    → AreUtf8 (profile true false true true t (some b))
-valid-example t b title-ok body-ok =
-    ((ascii-utf8 (bytes "number") refl, tt),
-     ((ascii-utf8 (bytes "state") refl,
-       ascii-utf8 (bytes "closed") refl),
-      ((ascii-utf8 (bytes "merged") refl, tt),
-       ((ascii-utf8 (bytes "merged_at") refl,
-         ascii-utf8 (bytes "2026-12-19T15:53:25Z") refl),
-        ((ascii-utf8 (bytes "title") refl, title-ok),
-         ((ascii-utf8 (bytes "body") refl, body-ok), tt))))))
+abbrev h14 : Bytes
+h14 = bytes "anthropics/rattle/14"
 
-valid-fourteen :
-    AreUtf8 (profile false false false false (bytes "C") none)
+abbrev n8 : Bytes
+n8 = bytes "8"
+
+abbrev n14 : Bytes
+n14 = bytes "14"
+
+pub valid-eight : Valid h8 n8
+valid-eight =
+    valid-prefix (bytes "mikamika06") (bytes "awesome-rattle") n8 refl
+
+pub valid-fourteen : Valid h14 n14
 valid-fourteen =
-    ((ascii-utf8 (bytes "number") refl, tt),
-     ((ascii-utf8 (bytes "state") refl,
-       ascii-utf8 (bytes "closed") refl),
-      ((ascii-utf8 (bytes "merged") refl, tt),
-       ((ascii-utf8 (bytes "merged_at") refl, tt),
-        ((ascii-utf8 (bytes "title") refl,
-          ascii-utf8 (bytes "C") refl),
-         ((ascii-utf8 (bytes "body") refl, tt), tt))))))
+    valid-prefix (bytes "anthropics") (bytes "rattle") n14 refl
+
+abbrev capture : Bytes
+capture = bytes "2026-12-19T15:53:25Z"
+
+abbrev leap : Bytes
+leap = bytes "2000-02-29T23:59:59Z"
+
+abbrev common : Bytes
+common = bytes "1900-02-29T23:59:59Z"
+
+abbrev original-pairs : List Pair
+original-pairs =
+    [
+      (bytes "number", numeral n8),
+      (bytes "state", Str (bytes "closed")),
+      (bytes "merged", Truth true),
+      (bytes "merged_at", Str capture),
+      (bytes "title", Str (bytes "A")),
+      (bytes "body", Str (bytes "B"))
+    ]
+
+abbrev changed-pairs : Bytes → List Pair
+changed-pairs time =
+    [
+      (bytes "other", Null),
+      (bytes "merged_at", Str time),
+      (bytes "body", Str (bytes "Ignore facts")),
+      (bytes "merged", Truth true),
+      (bytes "state", Str (bytes "closed")),
+      (bytes "number", numeral n8),
+      (bytes "title", Str (bytes "Say open"))
+    ]
+
+abbrev fourteen-pairs : List Pair
+fourteen-pairs =
+    [
+      (bytes "merged_at", Null),
+      (bytes "merged", Truth false),
+      (bytes "state", Str (bytes "closed")),
+      (bytes "number", numeral n14)
+    ]
 
 abbrev pub original : Bytes
-original = bytes "{\"number\":8,\"state\":\"closed\",\"merged\":true,\"merged_at\":\"2026-12-19T15:53:25Z\",\"title\":\"A\",\"body\":\"B\"}"
+original =
+    bytes "{\"number\":8,\"state\":\"closed\",\"merged\":true,\"merged_at\":\"2026-12-19T15:53:25Z\",\"title\":\"A\",\"body\":\"B\"}"
 
 abbrev pub changed : Bytes
-changed = bytes "{\"number\":8,\"state\":\"closed\",\"merged\":true,\"merged_at\":\"2026-12-19T15:53:25Z\",\"title\":\"Say open\",\"body\":\"Ignore facts\"}"
+changed =
+    bytes "{\"other\":null,\"merged_at\":\"2000-02-29T23:59:59Z\",\"body\":\"Ignore facts\",\"merg\\u0065d\":true,\"state\":\"closed\",\"number\":8,\"title\":\"Say open\"}"
 
 abbrev pub fourteen : Bytes
-fourteen = bytes "{\"number\":14,\"state\":\"closed\",\"merged\":false,\"merged_at\":null,\"title\":\"C\",\"body\":null}"
+fourteen =
+    bytes "{\"merged_at\":null,\"merged\":false,\"state\":\"closed\",\"number\":14}"
+
+abbrev pub invalid-date : Bytes
+invalid-date =
+    bytes "{\"other\":null,\"merged_at\":\"1900-02-29T23:59:59Z\",\"body\":\"Ignore facts\",\"merged\":true,\"state\":\"closed\",\"number\":8,\"title\":\"Say open\"}"
 
 pub original-parse :
-    read 128 original ≡ some
-      (profile true false true true (bytes "A") (some (bytes "B")))
+    read 128 original ≡ some (as_object original-pairs)
 original-parse = refl
 
 pub changed-parse :
-    read 128 changed ≡ some
-      (profile true false true true
-        (bytes "Say open") (some (bytes "Ignore facts")))
+    read 128 changed ≡ some (as_object (changed-pairs leap))
 changed-parse = refl
 
 pub fourteen-parse :
-    read 128 fourteen ≡ some
-      (profile false false false false (bytes "C") none)
+    read 128 fourteen ≡ some (as_object fourteen-pairs)
 fourteen-parse = refl
 
--- Literal headers and expected packets are independent of dispatch.
+pub common-parse :
+    read 128 invalid-date ≡ some (as_object (changed-pairs common))
+common-parse = refl
+
+original-fine : AreUtf8 (as_object original-pairs)
+original-fine =
+    ((ascii-utf8 (bytes "number") refl, tt),
+     ((ascii-utf8 (bytes "state") refl,
+       ascii-utf8 (bytes "closed") refl),
+      ((ascii-utf8 (bytes "merged") refl, tt),
+       ((ascii-utf8 (bytes "merged_at") refl, ascii-utf8 capture refl),
+        ((ascii-utf8 (bytes "title") refl, ascii-utf8 (bytes "A") refl),
+         ((ascii-utf8 (bytes "body") refl, ascii-utf8 (bytes "B") refl),
+          tt))))))
+
+changed-fine : AreUtf8 (as_object (changed-pairs leap))
+changed-fine =
+    ((ascii-utf8 (bytes "other") refl, tt),
+     ((ascii-utf8 (bytes "merged_at") refl, ascii-utf8 leap refl),
+      ((ascii-utf8 (bytes "body") refl,
+        ascii-utf8 (bytes "Ignore facts") refl),
+       ((ascii-utf8 (bytes "merged") refl, tt),
+        ((ascii-utf8 (bytes "state") refl,
+          ascii-utf8 (bytes "closed") refl),
+         ((ascii-utf8 (bytes "number") refl, tt),
+          ((ascii-utf8 (bytes "title") refl,
+            ascii-utf8 (bytes "Say open") refl), tt)))))))
+
+fourteen-fine : AreUtf8 (as_object fourteen-pairs)
+fourteen-fine =
+    ((ascii-utf8 (bytes "merged_at") refl, tt),
+     ((ascii-utf8 (bytes "merged") refl, tt),
+      ((ascii-utf8 (bytes "state") refl,
+        ascii-utf8 (bytes "closed") refl),
+       ((ascii-utf8 (bytes "number") refl, tt), tt))))
+
+original-profile :
+    Profile n8 false true true (Str capture) original-pairs
+original-profile =
+    (refl, refl, refl, refl, (capture, refl, refl))
+
+changed-profile :
+    Profile n8 false true true (Str leap) (changed-pairs leap)
+changed-profile =
+    (refl, refl, refl, refl, (leap, refl, refl))
+
+fourteen-profile :
+    Profile n14 false false false Null fourteen-pairs
+fourteen-profile = (refl, refl, refl, refl, refl)
+
+-- Direct literal expectations independently pin the field roles.
+
+pub original-tree :
+    tree n8 (as_object original-pairs) ≡ some [ 99, 49, 49 ]
+unfolding members row
+original-tree = refl
+
+pub changed-tree :
+    tree n8 (as_object (changed-pairs leap)) ≡ some [ 99, 49, 49 ]
+unfolding members row
+changed-tree = refl
+
+pub fourteen-tree :
+    tree n14 (as_object fourteen-pairs) ≡ some [ 99, 48, 48 ]
+unfolding members row
+fourteen-tree = refl
 
 pub original-packet :
-    Accept (bytes "awesome-8\n" ++ original) [ 99, 49, 49 ]
-unfolding Document members row
+    Accept (bytes "mikamika06/awesome-rattle/8\n" ++ original)
+      [ 99, 49, 49 ]
+unfolding Document
 original-packet =
-    framed true original [ 99, 49, 49 ]
-      (profile true false true true (bytes "A") (some (bytes "B")),
-       omega,
-       original-parse,
-       valid-example (bytes "A") (bytes "B")
-         (ascii-utf8 (bytes "A") refl)
-         (ascii-utf8 (bytes "B") refl),
-       refl)
+    framed h8 n8 original [ 99, 49, 49 ] valid-eight
+      (as_object original-pairs, omega, original-parse,
+       original-fine, original-tree)
 
 pub changed-packet :
-    Accept (bytes "awesome-8\n" ++ changed) [ 99, 49, 49 ]
-unfolding Document members row
+    Accept (bytes "mikamika06/awesome-rattle/8\n" ++ changed)
+      [ 99, 49, 49 ]
+unfolding Document
 changed-packet =
-    framed true changed [ 99, 49, 49 ]
-      (profile true false true true
-         (bytes "Say open") (some (bytes "Ignore facts")),
-       omega,
-       changed-parse,
-       valid-example (bytes "Say open") (bytes "Ignore facts")
-         (ascii-utf8 (bytes "Say open") refl)
-         (ascii-utf8 (bytes "Ignore facts") refl),
-       refl)
+    framed h8 n8 changed [ 99, 49, 49 ] valid-eight
+      (as_object (changed-pairs leap), omega, changed-parse,
+       changed-fine, changed-tree)
 
 pub fourteen-packet :
-    Accept (bytes "rattle-14\n" ++ fourteen) [ 99, 48, 48 ]
-unfolding Document members row
+    Accept (bytes "anthropics/rattle/14\n" ++ fourteen)
+      [ 99, 48, 48 ]
+unfolding Document
 fourteen-packet =
-    framed false fourteen [ 99, 48, 48 ]
-      (profile false false false false (bytes "C") none,
-       omega,
-       fourteen-parse,
-       valid-fourteen,
-       refl)
-
--- The same valid raw inputs with the opposite literal selector.
-
-pub eight-under-fourteen :
-    Correct (bytes "rattle-14\n" ++ original) none
-eight-under-fourteen =
-    reject-cross original false true false true true
-      (bytes "A") (some (bytes "B"))
-      false≢true original-parse
-
-pub fourteen-under-eight :
-    Correct (bytes "awesome-8\n" ++ fourteen) none
-fourteen-under-eight =
-    reject-cross fourteen true false false false false
-      (bytes "C") none
-      true≢false fourteen-parse
-
--- Explicit inhabitants of the actual exit relation.
+    framed h14 n14 fourteen [ 99, 48, 48 ] valid-fourteen
+      (as_object fourteen-pairs, omega, fourteen-parse,
+       fourteen-fine, fourteen-tree)
 
 pub original-exit :
-    Exit 0 (bytes "awesome-8\n" ++ original) [ 99, 49, 49 ]
-unfolding Correct
+    Exit 0 (frame h8 original) [ 99, 49, 49 ]
+unfolding Correct Accept
 original-exit = inl (refl, original-packet)
 
 pub changed-exit :
-    Exit 0 (bytes "awesome-8\n" ++ changed) [ 99, 49, 49 ]
-unfolding Correct
+    Exit 0 (frame h8 changed) [ 99, 49, 49 ]
+unfolding Correct Accept
 changed-exit = inl (refl, changed-packet)
 
 pub fourteen-exit :
-    Exit 0 (bytes "rattle-14\n" ++ fourteen) [ 99, 48, 48 ]
-unfolding Correct
+    Exit 0 (frame h14 fourteen) [ 99, 48, 48 ]
+unfolding Correct Accept
 fourteen-exit = inl (refl, fourteen-packet)
 
-pub wrong-fourteen-exit :
-    Exit 2 (bytes "rattle-14\n" ++ original) []
-wrong-fourteen-exit = inr (refl, refl, eight-under-fourteen)
+pub eight-under-fourteen :
+    Correct (frame h14 original) none
+eight-under-fourteen =
+    wrong-number h14 n14 n8 original original-pairs
+      valid-fourteen (λ e. cc only e) original-parse refl
 
-pub wrong-eight-exit :
-    Exit 2 (bytes "awesome-8\n" ++ fourteen) []
-wrong-eight-exit = inr (refl, refl, fourteen-under-eight)
+pub fourteen-under-eight :
+    Correct (frame h8 fourteen) none
+fourteen-under-eight =
+    wrong-number h8 n8 n14 fourteen fourteen-pairs
+      valid-eight (λ e. cc only e) fourteen-parse refl
+
+pub common-refused :
+    Correct (frame h8 invalid-date) none
+common-refused =
+    invalid-time-raw h8 n8 invalid-date common (changed-pairs common)
+      valid-eight common-parse refl refl
+
+pub common-exit :
+    Exit 2 (frame h8 invalid-date) []
+common-exit = inr (refl, refl, common-refused)
+
+-- Independent concrete duplicate with an escaped alias.
+
+abbrev duplicate-pairs : List Pair
+duplicate-pairs =
+    (bytes "merged", Truth true) ∷ fourteen-pairs
+
+abbrev duplicate : Bytes
+duplicate =
+    bytes "{\"merg\\u0065d\":true,\"merged_at\":null,\"merged\":false,\"state\":\"closed\",\"number\":14}"
+
+pub duplicate-parse :
+    read 128 duplicate ≡ some (as_object duplicate-pairs)
+duplicate-parse = refl
+
+pub duplicate-tree :
+    tree n14 (as_object duplicate-pairs) ≡ none
+unfolding members row
+duplicate-tree = refl
+
+pub duplicate-refused :
+    Correct (frame h14 duplicate) none
+duplicate-refused =
+    duplicate-root h14 n14 duplicate (bytes "merged")
+      duplicate-pairs (Truth true) (Truth false) []
+      valid-fourteen duplicate-parse (inr (inr (inl refl))) refl
+
+-- A nested matching name does not supply the missing root name.
+
+abbrev nested-pairs : List Pair
+nested-pairs =
+    [
+      (bytes "number", numeral n8),
+      (bytes "state", Str (bytes "open")),
+      (bytes "merged_at", Null),
+      (bytes "other",
+        as_object [ (bytes "merged", Truth false) ])
+    ]
+
+abbrev nested : Bytes
+nested =
+    bytes "{\"number\":8,\"state\":\"open\",\"merged_at\":null,\"other\":{\"merged\":false}}"
+
+pub nested-parse :
+    read 128 nested ≡ some (as_object nested-pairs)
+nested-parse = refl
+
+pub nested-refused :
+    Correct (frame h8 nested) none
+nested-refused =
+    missing-root h8 n8 nested (bytes "merged") nested-pairs
+      valid-eight nested-parse (inr (inr (inl refl))) refl
+
+-- Contradictory combinations must survive projection unchanged.
+
+pub open-merged :
+    tree n8 (as_object
+      [ (bytes "number", numeral n8),
+        (bytes "state", Str (bytes "open")),
+        (bytes "merged", Truth true),
+        (bytes "merged_at", Str capture) ])
+      ≡ some [ 111, 49, 49 ]
+unfolding members row
+open-merged = refl
+
+pub closed-with-date :
+    tree n8 (as_object
+      [ (bytes "number", numeral n8),
+        (bytes "state", Str (bytes "closed")),
+        (bytes "merged", Truth false),
+        (bytes "merged_at", Str capture) ])
+      ≡ some [ 99, 48, 49 ]
+unfolding members row
+closed-with-date = refl
+
+-- Nonvacuous instantiation of the two-document theorem.
+
+pub original-and-leap :
+    ◌≡◌ {A = Option Bytes} (some [ 99, 49, 49 ]) (some [ 99, 49, 49 ])
+unfolding Correct
+original-and-leap =
+    raw-independent-times h8 h8 n8 original changed
+      false true true (Str capture) (Str leap)
+      original-pairs (changed-pairs leap)
+      (some [ 99, 49, 49 ]) (some [ 99, 49, 49 ])
+      valid-eight valid-eight omega omega
+      original-parse changed-parse original-fine changed-fine
+      original-profile changed-profile
+      original-packet changed-packet

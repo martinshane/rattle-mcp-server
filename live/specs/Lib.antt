@@ -1,0 +1,89 @@
+-- SPDX-License-Identifier: Apache-2.0
+--
+-- One planner input and an optional bounded response prefix.
+-- The exchange policy requires independent HTTP framing.
+-- Response authenticity and transport closure are not assumed here.
+
+from Prim.Native.Nat use ℕ, ◌≤◌
+from Rattle.exchange.specs use
+    Bytes, Interpret, Invalid, Limited, Missing,
+    Outcome, Packet, Unavailable
+from Rattle.outbound.specs use origin, prepared
+from Rattle.url.specs use Parts
+from RattleOwnership.References use RefValue
+from native.List use length
+from std.List use []
+from std.Logic use ◌⊎◌
+from std.Option use Option, none, some
+from std.Path use ◌≡◌
+
+-- ---- Authorization at the transport boundary
+
+abbrev pub Authorized :
+    Bytes → Parts → Bytes → Bytes → Type 0
+Authorized input destination request number =
+    (prepared input ≡ some (request, number))
+    × (origin ≡ some destination)
+
+abbrev pub Refused : Bytes → Type 0
+Refused input = prepared input ≡ none
+
+-- ---- A retained request and borrowed ticket, with optional body
+
+abbrev pub Receipt : Type 0
+Receipt = Option (Bytes × RefValue Bytes × Option Bytes)
+
+abbrev pub Size : Option Bytes → Type 0
+Size none = Unit
+Size (some raw) = length raw ≤ 1179648
+
+abbrev pub Contact : Bytes → Receipt → Type 0
+Contact input none = Refused input
+Contact input (some r) =
+    (prepared input ≡ some (r.0, r.1.now))
+    × Size r.2
+
+abbrev pub Received :
+    Bytes → Option Bytes → Outcome → Type 0
+Received _ none o = o ≡ Unavailable
+Received n (some raw) o = Interpret n raw o
+
+abbrev pub Evaluated : Receipt → Outcome → Type 0
+Evaluated none o = o ≡ Invalid
+Evaluated (some r) o = Received r.1.now r.2 o
+
+-- The receipt witness must meet both the planner binding and the
+-- interpreter contract. Without the trusted transport, the contents
+-- of a successful prefix are otherwise arbitrary.
+
+unfoldable pub Correct : Bytes → Outcome → Type 0
+Correct input o =
+    (r : Receipt)
+    × Contact input r
+    × Evaluated r o
+
+-- ---- Independent exit and output vocabulary
+
+abbrev pub encode : Outcome → ℕ × Option Bytes
+encode (Packet p) = (0, some p)
+encode Invalid = (2, none)
+encode Missing = (3, none)
+encode Limited = (4, none)
+encode Unavailable = (5, none)
+
+unfoldable pub Denied : Bytes → ℕ → Type 0
+Denied input status =
+    ((status ≡ 2) × Correct input Invalid)
+    ⊎ (((status ≡ 3) × Correct input Missing)
+    ⊎ (((status ≡ 4) × Correct input Limited)
+    ⊎ ((status ≡ 5) × Correct input Unavailable)))
+
+abbrev pub Selected : Bytes → ℕ → Option Bytes → Type 0
+Selected input status none = Denied input status
+Selected input status (some p) =
+    (status ≡ 0) × Correct input (Packet p)
+
+abbrev pub Exit : ℕ → Bytes → Bytes → Type 0
+Exit status input out =
+    ((status ≡ 0) × Correct input (Packet out))
+    ⊎ ((out ≡ []) × Denied input status)

@@ -1,363 +1,212 @@
 -- SPDX-License-Identifier: Apache-2.0
+--
+-- Exact whole-input framing and dispatch through outbound::prepare.
 
-from Prim.Native.Nat use ℕ, ◌+◌, ◌<◌, ◌≤◌
-from Rattle.coilson.specs.Read use AreUtf8, read
-from Rattle.coilson.types use
-    Number as Num, String as Str, tree-Json as Json
+from Prim.Native.Nat use ℕ
+from Rattle.outbound.specs use
+    Args, Frame, line, prepared, valid
+from Rattle.outbound.specs.Grammar use
+    bound, no-lf, refusal-exact, unique
 from Rattle.project.specs use
-    Accept, Bytes, Correct, Document, Exit, ForNumber, assemble,
-    body_value, date_value, facts, frame, free, header, members,
-    profile, row, same_text, stamp, state, ticket, tree
-from native.List use
-    drop, length, length-append, take, take-append-drop
-from std.Bool use Bool, cond, false, true
-from std.List use List, [], ◌++◌, ◌∷◌
+    Accept, Correct, Dispatch, Exit, Given, Route, Valid,
+    frame, header
+from Rattle.projection.specs use
+    Bytes, Document, ForNumber
+from Rattle.projection.specs.Laws use document-unique
+from Rattle.std.specs.System.Path.Parts use Lacks
+from Rattle.url.specs use Pieces, split
+from Rattle.url.specs.Safety use both
+from Rattle.url_grammar.specs.Grammar use split_iff
+from std.Bool use true
+from std.List use [], append_assoc, ◌++◌, ◌∷◌
 from std.Logic use inl, inr, ◌≢◌
 from std.Option use Option, none, none-ne-some, some, some-injective
 from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
-from text.TextBytes use bytes
 
--- ---- Exact framing
+-- ---- Every admitted planner tuple supplies a valid prefix
 
-header-length : (n : Bool) → length (header n) ≡ 10
-header-length true = refl
-header-length false = refl
+abbrev pub prefix : Bytes → Bytes → Bytes → Bytes
+prefix a b n = a ++ (47 ∷ (b ++ (47 ∷ n)))
 
-pub frame-length : (n : Bool) (raw : Bytes)
-    → length (frame n raw) ≡ 10 + length raw
-frame-length n raw =
-    length-append (header n) raw
-    ∙ ap (λ (k : ℕ). k + length raw) (header-length n)
+header-line : (a b n : Bytes)
+    → header (prefix a b n) ≡ line a b n
+header-line a b n =
+    append_assoc a (47 ∷ (b ++ (47 ∷ n))) [ 10 ]
+    ∙ ap (λ xs. a ++ (47 ∷ xs))
+        (append_assoc b (47 ∷ n) [ 10 ])
 
-front : (n : Bool) (raw : Bytes)
-    → take 10 (frame n raw) ≡ header n
-front true raw = refl
-front false raw = refl
+pub valid-prefix : (a b n : Bytes)
+    → valid a b n ≡ true
+    → Valid (prefix a b n) n
+valid-prefix a b n good =
+    let clean = no-lf a b n good in
+    let slash : 47 ≢ 10 = λ e. absurd (omega only e) in
+    let right : Lacks 10 (b ++ (47 ∷ n)) =
+      both 10 b (47 ∷ n) clean.1 (slash, clean.2) in
+    (both 10 a (47 ∷ (b ++ (47 ∷ n)))
+        clean.0 (slash, right),
+     a, b, (header-line a b n, good))
 
-rest : (n : Bool) (raw : Bytes)
-    → drop 10 (frame n raw) ≡ raw
-rest true raw = refl
-rest false raw = refl
+-- ---- A successful frame has one prefix, one body and one ticket
 
--- A left inverse for the two literal headers.
+first : (h raw : Bytes)
+    → Lacks 10 h
+    → split 10 (frame h raw) ≡ (h, some raw)
+first h raw clear =
+    (split_iff 10 (frame h raw) h (some raw)).1
+      (clear, refl)
 
-recognizes-eight : (n : Bool)
-    → same_text (header n) (header true) ≡ n
-recognizes-eight true = refl
-recognizes-eight false = refl
-
-header-injective : (n k : Bool)
-    → header n ≡ header k → n ≡ k
-header-injective n k same =
-    sym (recognizes-eight n)
-    ∙ ap (λ h. same_text h (header true)) same
-    ∙ recognizes-eight k
-
-pub reassemble : (wire : Bytes) (n : Bool)
-    → take 10 wire ≡ header n
-    → wire ≡ frame n (drop 10 wire)
-reassemble wire n prefix =
-    sym (take-append-drop 10 wire)
-    ∙ ap (λ h. h ++ drop 10 wire) prefix
-
--- Construct an explicit witness for the whole-frame relation.
-
-pub framed : (n : Bool) (raw packet : Bytes)
+pub framed : (h n raw packet : Bytes)
+    → Valid h n
     → Document n raw packet
-    → Accept (frame n raw) packet
+    → Accept (frame h raw) packet
 unfolding Accept
-framed n raw packet doc = (n, raw, refl, doc)
+framed h n raw packet valid-line doc =
+    (h, n, raw, valid-line, refl, doc)
 
--- Any alternative witness has precisely the same number and raw bytes.
-
-pub unframe : (n : Bool) (raw packet : Bytes)
-    → Accept (frame n raw) packet
+pub unframe : (h n raw packet : Bytes)
+    → Valid h n
+    → Accept (frame h raw) packet
     → Document n raw packet
 unfolding Accept
-unframe n raw packet (k, other, whole, doc) =
-    let heads : header k ≡ header n =
-      sym (front k other)
-      ∙ ap (take 10) (sym whole)
-      ∙ front n raw in
-    let tails : other ≡ raw =
-      sym (rest k other)
-      ∙ ap (drop 10) (sym whole)
-      ∙ rest n raw in
-    let same : k ≡ n = header-injective k n heads in
-    subst (λ xs. Document n xs packet) tails
-      (subst (λ m. Document m other packet) same doc)
+unframe h n raw packet (clear, a, b, left)
+    (k, m, other, (clear-k, c, d, right), whole, doc) =
+    let same =
+      sym (first h raw clear)
+      ∙ ap (split 10) whole
+      ∙ first k other clear-k in
+    let heads : h ≡ k = ap (λ p. p.0) same in
+    let tails : raw ≡ other =
+      some-injective raw other (ap (λ p. p.1) same) in
+    let right-h : Frame (header h) (c, d, m) =
+      subst (λ x. Frame (header x) (c, d, m))
+        (sym heads) right in
+    let args =
+      unique (header h) (a, b, n) (c, d, m) left right-h in
+    let numbers : n ≡ m =
+      ap (λ (t : Args). t.2) args in
+    subst (λ xs. Document n xs packet) (sym tails)
+      (subst (λ t. Document t other packet) (sym numbers) doc)
 
--- Both branches of the document contract lift to complete frames.
-
-lift-answer : (n : Bool) (raw : Bytes) (result : Option Bytes)
+pub lift : (h n raw : Bytes) (result : Option Bytes)
+    → Valid h n
     → ForNumber n raw result
-    → Correct (frame n raw) result
+    → Correct (frame h raw) result
 unfolding ForNumber Correct
-lift-answer n raw none denied = λ packet accepted.
-    denied packet (unframe n raw packet accepted)
-lift-answer n raw (some packet) doc =
-    framed n raw packet doc
+lift h n raw none valid-line denied = λ packet accepted.
+    denied packet (unframe h n raw packet valid-line accepted)
+lift h n raw (some packet) valid-line doc =
+    framed h n raw packet valid-line doc
 
-routed : (wire : Bytes) (n : Bool) (result : Option Bytes)
-    → take 10 wire ≡ header n
-    → ForNumber n (drop 10 wire) result
-    → Correct wire result
-routed wire n result prefix good =
-    subst (λ xs. Correct xs result)
-      (sym (reassemble wire n prefix))
-      (lift-answer n (drop 10 wire) result good)
+-- ---- Dispatch failures cover the whole external relation
 
--- Specialize the two rules so the dispatch proof need not infer n.
-
-pub via-eight : (wire : Bytes) (result : Option Bytes)
-    → take 10 wire ≡ header true
-    → ForNumber true (drop 10 wire) result
-    → Correct wire result
-via-eight wire result = routed wire true result
-
-pub via-fourteen : (wire : Bytes) (result : Option Bytes)
-    → take 10 wire ≡ header false
-    → ForNumber false (drop 10 wire) result
-    → Correct wire result
-via-fourteen wire result = routed wire false result
-
-pub short-wire : (wire : Bytes)
-    → length wire < 10
-    → Correct wire none
+no-lf-input : (input h : Bytes)
+    → split 10 input ≡ (h, none)
+    → Correct input none
 unfolding Correct Accept
-short-wire wire small = λ packet witness.
-    let size = ap length witness.2 in
-    let bound = frame-length witness.0 witness.1 in
-    omega only (small, size, bound)
+no-lf-input input h absent = λ packet witness.
+    let found =
+      sym absent
+      ∙ ap (split 10) witness.4
+      ∙ first witness.0 witness.2 witness.3.0 in
+    none-ne-some witness.2 (ap (λ p. p.1) found)
 
-neither : (head : Bytes)
-    → head ≢ header true
-    → head ≢ header false
-    → (n : Bool) → head ≢ header n
-neither head first second true = first
-neither head first second false = second
-
-pub bad-header : (wire : Bytes)
-    → take 10 wire ≢ header true
-    → take 10 wire ≢ header false
-    → Correct wire none
+bad-line : (h raw : Bytes)
+    → Lacks 10 h
+    → prepared (header h) ≡ none
+    → Correct (frame h raw) none
 unfolding Correct Accept
-bad-header wire first second = λ packet witness.
-    neither (take 10 wire) first second witness.0
-      (ap (take 10) witness.2 ∙ front witness.0 witness.1)
+bad-line h raw clear denied = λ packet witness.
+    let same =
+      sym (first h raw clear)
+      ∙ ap (split 10) witness.4
+      ∙ first witness.0 witness.2 witness.3.0 in
+    let heads : h ≡ witness.0 = ap (λ p. p.0) same in
+    let (clean, a, b, valid-line) = witness.3 in
+    let accepted : Frame (header h) (a, b, witness.1) =
+      subst (λ x. Frame (header x) (a, b, witness.1))
+        (sym heads) valid-line in
+    refusal-exact (header h) denied
+      (a, b, witness.1) accepted
 
-pub rejection-exact : (wire : Bytes) (result : Option Bytes)
-    → Correct wire none
-    → Correct wire result
+via-line :
+    (h raw : Bytes) (p : Option (Bytes × Bytes))
+    (result : Option Bytes)
+    → Lacks 10 h
+    → prepared (header h) ≡ p
+    → Given p raw result
+    → Correct (frame h raw) result
+via-line h raw none result clear denied empty =
+    subst (Correct (frame h raw)) (sym empty)
+      (bad-line h raw clear denied)
+via-line h raw (some (request, n)) result clear made doc =
+    let (a, b, valid-line, exact-wire) =
+      bound (header h) request n made in
+    lift h n raw result (clear, a, b, valid-line) doc
+
+pub routed :
+    (input : Bytes) (parts : Pieces) (result : Option Bytes)
+    → split 10 input ≡ parts
+    → Route parts result
+    → Correct input result
+routed input (h, none) result cut empty =
+    subst (Correct input) (sym empty)
+      (no-lf-input input h cut)
+routed input (h, some raw) result cut got =
+    let whole = (split_iff 10 input h (some raw)).0 cut in
+    subst (λ xs. Correct xs result) (sym whole.1)
+      (via-line h raw (prepared (header h)) result
+        whole.0 refl got)
+
+-- ---- Result uniqueness and executable consequences
+
+pub exact :
+    (h n raw packet : Bytes) (result : Option Bytes)
+    → Valid h n
+    → Document n raw packet
+    → Correct (frame h raw) result
+    → result ≡ some packet
+unfolding Correct
+exact h n raw packet none valid-line doc denied =
+    absurd (denied packet
+      (framed h n raw packet valid-line doc))
+exact h n raw packet (some output) valid-line doc actual =
+    ap some
+      (document-unique n raw output packet
+        (unframe h n raw output valid-line actual) doc)
+
+pub rejection-exact : (input : Bytes) (result : Option Bytes)
+    → Correct input none
+    → Correct input result
     → result ≡ none
 unfolding Correct
-rejection-exact wire none denied actual = refl
-rejection-exact wire (some packet) denied actual =
+rejection-exact input none denied actual = refl
+rejection-exact input (some packet) denied actual =
     absurd (denied packet actual)
 
-pub malformed : (wire : Bytes) (result : Option Bytes)
-    → take 10 wire ≢ header true
-    → take 10 wire ≢ header false
-    → Correct wire result
-    → result ≡ none
-malformed wire result first second actual =
-    rejection-exact wire result
-      (bad-header wire first second) actual
-
--- ---- Independent six-field profile
-
-number-ok : (eight : Bool)
-    → ticket eight (Num (record {
-        text = cond eight (bytes "8") (bytes "14")
-      })) ≡ true
-number-ok true = refl
-number-ok false = refl
-
-state-ok : (opened : Bool)
-    → state (Str (cond opened (bytes "open") (bytes "closed")))
-      ≡ cond opened 111 99
-state-ok true = refl
-state-ok false = refl
-
-date-ok : (dated : Bool)
-    → stamp (date_value dated) ≡ cond dated 49 48
-date-ok true = refl
-date-ok false = refl
-
-body-ok : (body : Option Bytes)
-    → free (body_value body) true ≡ true
-body-ok none = refl
-body-ok (some _) = refl
-
--- All eight fact combinations project, including contradictions.
-
-assembled : (s m a : Bool)
-    → assemble true true (cond s 111 99)
-        (cond m 49 48) (cond a 49 48) true true
-      ≡ some (facts s m a)
-assembled false false false = refl
-assembled false false true = refl
-assembled false true false = refl
-assembled false true true = refl
-assembled true false false = refl
-assembled true false true = refl
-assembled true true false = refl
-assembled true true true = refl
-
-pub project-profile :
-    (n s m a : Bool) (title : Bytes) (body : Option Bytes)
-    → tree n (profile n s m a title body) ≡ some (facts s m a)
-unfolding members row
-project-profile n s m a title body =
-    (λ i. assemble true (number-ok n i)
-        (state-ok s i) (cond m 49 48) (date-ok a i)
-        true (body-ok body i))
-    ∙ assembled s m a
-
-pub leaves-independent :
-    (n s m a : Bool)
-    (title other : Bytes)
-    (body another : Option Bytes)
-    → tree n (profile n s m a title body)
-      ≡ tree n (profile n s m a other another)
-leaves-independent n s m a title other body another =
-    project-profile n s m a title body
-    ∙ sym (project-profile n s m a other another)
-
--- ---- Matching raw documents
-
-pub raw-profile :
-    (raw : Bytes) (n s m a : Bool)
-    (title : Bytes) (body : Option Bytes)
-    → length raw ≤ 65536
-    → read 128 raw ≡ some (profile n s m a title body)
-    → AreUtf8 (profile n s m a title body)
-    → Accept (frame n raw) (facts s m a)
-unfolding Document
-raw-profile raw n s m a title body small parsed fine =
-    framed n raw (facts s m a)
-      (profile n s m a title body,
-       small, parsed, fine, project-profile n s m a title body)
-
-document-exact : (n : Bool) (raw p q : Bytes)
-    → Document n raw p
-    → Document n raw q
-    → some q ≡ some p
-unfolding Document
-document-exact n raw p q
-    (j, small, parsed, fine, projected)
-    (k, bound, found, valid, produced) =
-    let same : k ≡ j = cc only (parsed, found) in
-    sym produced ∙ ap (tree n) same ∙ projected
-
--- A correct answer cannot refuse or alter an accepted packet.
-
-pub exact : (wire p : Bytes) (result : Option Bytes)
-    → Accept wire p
-    → Correct wire result
-    → result ≡ some p
-unfolding Accept Correct
-exact wire p none accepted refused =
-    absurd (refused p accepted)
-exact wire p (some q) (n, raw, whole, doc) other =
-    let accepted : Accept (frame n raw) q =
-      subst (λ xs. Accept xs q) whole other in
-    document-exact n raw p q doc (unframe n raw q accepted)
-
--- Raw lengths, whitespace, escaping and free text may all differ.
-
-pub raw-independent :
-    (x y : Bytes) (n s m a : Bool)
-    (t u : Bytes) (b c : Option Bytes)
-    (r q : Option Bytes)
-    → length x ≤ 65536
-    → length y ≤ 65536
-    → read 128 x ≡ some (profile n s m a t b)
-    → read 128 y ≡ some (profile n s m a u c)
-    → AreUtf8 (profile n s m a t b)
-    → AreUtf8 (profile n s m a u c)
-    → Correct (frame n x) r
-    → Correct (frame n y) q
-    → r ≡ q
-raw-independent x y n s m a t u b c r q
-    small-x small-y parsed-x parsed-y fine-x fine-y correct-x correct-y =
-    exact (frame n x) (facts s m a) r
-      (raw-profile x n s m a t b small-x parsed-x fine-x) correct-x
-    ∙ sym (exact (frame n y) (facts s m a) q
-      (raw-profile y n s m a u c small-y parsed-y fine-y) correct-y)
-
--- ---- Wrong-number rejection, with arbitrary status facts and leaves
-
-pub cross-tree :
-    (requested actual s m a : Bool)
-    (title : Bytes) (body : Option Bytes)
-    → requested ≢ actual
-    → tree requested (profile actual s m a title body) ≡ none
-unfolding members row
-cross-tree true true s m a title body different =
-    absurd (different refl)
-cross-tree true false s m a title body different = refl
-cross-tree false true s m a title body different = refl
-cross-tree false false s m a title body different =
-    absurd (different refl)
-
--- No size or UTF-8 hypothesis is needed to rule out success.
-
-pub reject-cross :
-    (raw : Bytes) (requested actual s m a : Bool)
-    (title : Bytes) (body : Option Bytes)
-    → requested ≢ actual
-    → read 128 raw ≡ some (profile actual s m a title body)
-    → Correct (frame requested raw) none
-unfolding Correct Document
-reject-cross raw requested actual s m a title body different parsed =
-    λ packet accepted.
-      let doc = unframe requested raw packet accepted in
-      let same : profile actual s m a title body ≡ doc.0 =
-        some-injective (profile actual s m a title body) doc.0
-          (sym parsed ∙ doc.2) in
-      let impossible : none ≡ some packet =
-        sym (cross-tree requested actual s m a title body different)
-        ∙ ap (tree requested) same
-        ∙ doc.4 in
-      none-ne-some packet impossible
-
-pub wrong-number :
-    (raw : Bytes) (requested actual s m a : Bool)
-    (title : Bytes) (body : Option Bytes)
-    (result : Option Bytes)
-    → requested ≢ actual
-    → read 128 raw ≡ some (profile actual s m a title body)
-    → Correct (frame requested raw) result
-    → result ≡ none
-wrong-number raw requested actual s m a title body result
-    different parsed correct =
-    rejection-exact (frame requested raw) result
-      (reject-cross raw requested actual s m a title body different parsed)
-      correct
-
--- ---- Consequences for the relation used by main-guarantee
-
 pub exit-accepted :
-    (wire packet output : Bytes) (status : ℕ)
-    → Accept wire packet
-    → Exit status wire output
+    (h n raw packet output : Bytes) (status : ℕ)
+    → Valid h n
+    → Document n raw packet
+    → Exit status (frame h raw) output
     → (status ≡ 0) × (output ≡ packet)
 unfolding Correct
-exit-accepted wire packet output status accepted (inl (ok, produced)) =
+exit-accepted h n raw packet output status valid-line doc
+    (inl (ok, actual)) =
     (ok, some-injective output packet
-      (exact wire packet (some output) accepted produced))
-exit-accepted wire packet output status accepted
+      (exact h n raw packet (some output) valid-line doc actual))
+exit-accepted h n raw packet output status valid-line doc
     (inr (invalid, empty, denied)) =
-    absurd (denied packet accepted)
+    absurd (denied packet (framed h n raw packet valid-line doc))
 
 pub exit-rejected :
-    (wire output : Bytes) (status : ℕ)
-    → Correct wire none
-    → Exit status wire output
+    (input output : Bytes) (status : ℕ)
+    → Correct input none
+    → Exit status input output
     → (status ≡ 2) × (output ≡ [])
 unfolding Correct
-exit-rejected wire output status denied (inl (ok, produced)) =
-    absurd (denied output produced)
-exit-rejected wire output status denied (inr (invalid, empty, refused)) =
+exit-rejected input output status denied (inl (ok, actual)) =
+    absurd (denied output actual)
+exit-rejected input output status denied
+    (inr (invalid, empty, refused)) =
     (invalid, empty)

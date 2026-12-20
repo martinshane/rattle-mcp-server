@@ -1,4 +1,5 @@
-"""Check independent JSON projection obligations in a disposable Linux build only."""
+# SPDX-License-Identifier: Apache-2.0
+"""Projection proof mutations. Disposable /opt/site build container only."""
 
 import json
 from pathlib import Path
@@ -6,236 +7,344 @@ from pathlib import Path
 from mutations import attempt
 
 TARGET = "//project:project"
-SRC = "project/src/main.rt"
-SPEC = "project/specs/Lib.antt"
-CAL = "project/src/calendar.rt"
-RULES = "project/specs/Calendar.antt"
-TITLE = (SRC, "state(status),", "state(title),")
+SRC = "projection/src/lib.rt"
+SPEC = "projection/specs/Lib.antt"
+CAL = "projection/src/calendar.rt"
+RULES = "projection/specs/Calendar.antt"
+CLI = "project/src/main.rt"
+SEARCH = "projection/proofs/Search.antt"
+LAWS = "projection/specs/Laws.antt"
+WITNESSES = "project/proofs/Witnesses.antt"
+TIMES = "project/proofs/Times.antt"
+ROUTE = "project/specs/Lib.antt"
+
+
+def goals(function, marker, source=SRC):
+    return (
+        f"error: `{function}` has goals",
+        f"{source}:",
+        marker,
+    )
+
+
+def witness(declaration, source=WITNESSES):
+    return (
+        "error:",
+        f"{source}:",
+        f"{declaration} = refl",
+    )
+
+
 FAULTS = {
+    # Wrong decoded field role.
     "P1": (
-        [TITLE],
-        (
-            "row-returns known = grind_qf",
-            "known.state.result ≡ state known.in-Some-b.field-0.now",
-            "project/proofs/Lib.antt:",
-        ),
+        [(SRC, 'lookup("state", items)', 'lookup("title", items)')],
+        goals("fields", "specs.fields"),
     ),
+    # Restore the obsolete six-member gate.
     "P2": (
-        [TITLE, (SPEC, "(state b)", "(state e)")],
-        (
-            "expected type `tree n (profile n s m a title body) ≡ some (facts s m a)`",
-            "project/proofs/Profile.antt:",
-            # Distinct final packet obligations; review again if the proof moves.
-            "--> project/proofs/Witnesses.antt:105:8",  # original-packet
-            "--> project/proofs/Witnesses.antt:119:8",  # changed-packet
-            "--> project/proofs/Witnesses.antt:130:8",  # fourteen-packet
-            "--> project/proofs/Orders.antt:443:8",  # reordered-packet
-            "expected type `tree false (as_object reordered-pairs) ≡ some (99 ∷ 48 ∷ 48 ∷ [])`",
-        ),
-    ),
-    "P3": (
-        [(SRC, "if items.len() != 6 {", "if items.len() < 6 {")],
-        (
-            "error: `fields` has goals",
-            "project/src/main.rt:",
-            "goal lookup-requires,",
-            "goal lookup-2-requires,",
-            "goal lookup-3-requires,",
-            "goal lookup-4-requires,",
-            "goal lookup-5-requires,",
-            "goal lookup-6-requires,",
-            "goal returns,",
-            "specs.fields eight items.now",
-        ),
-    ),
-    "P4": (
-        [(SRC, "if input.len() > 65536 {", "if input.len() >= 65536 {")],
-        ("error: `document` has goals", "project/src/main.rt:", "goal returns-then-len-ge65536"),
-    ),
-    "P5": (
-        [(SRC, "return document(true, raw);", "return document(false, raw);")],
-        (
-            "error: `answer` has goals",
-            "project/src/main.rt:",
-            "goal returns-then-equal_bytes,",
-            "specs.Correct input.now result",
-        ),
-    ),
-    "P6": (
         [
             (
                 SRC,
-                'return same_text(s, "14");',
-                'if same_text(s, "8") { return true; }\n            return same_text(s, "14");',
-            ),
-            (
-                SPEC,
-                '(same_text n.text (bytes "14"))',
-                '(same_text n.text (bytes "8") || same_text n.text (bytes "14"))',
-            ),
+                '    row(\n        requested,\n        lookup("number", items),',
+                (
+                    '    if items.len() != 6 { return None; }\n'
+                    '    row(\n        requested,\n        lookup("number", items),'
+                ),
+            )
         ],
-        (
-            "error:",
-            "project/proofs/Profile.antt:",
-            "cross-tree false true",
-            "expected type `tree false (profile true s m a title body) ≡ none`",
-        ),
+        goals("fields", "specs.fields"),
     ),
+    # Drop the final relevant lookup.
+    "P3": (
+        [(SRC, 'lookup("merged_at", items)', 'lookup("merged", items)')],
+        goals("fields", "specs.fields"),
+    ),
+    # Reject the exact body cap.
+    "P4": (
+        [(SRC, "input.len() > 1048576", "input.len() >= 1048576")],
+        goals("document", "goal returns-then-len-ge1048576"),
+    ),
+    # Bind to a constant instead of the actual planner ticket.
+    "P5": (
+        [
+            (
+                CLI,
+                "projection::document(number, raw)",
+                'projection::document(b"8", raw)',
+            )
+        ],
+        goals("dispatch", "specs.Dispatch", CLI),
+    ),
+    # Permit first-match behavior.
+    "P6": (
+        [(SRC, "return (true, None);", "return prior;")],
+        goals("visit", "specs.visit"),
+    ),
+    # Paired first-match behavior breaks the independent summary theorem.
     "P7": (
-        [(path, r'"awesome-8\n"', '"awesome-8 "') for path in (SRC, SPEC)],
-        (
-            "error:",
-            "--> project/proofs/Witnesses.antt:98:5",
-            "--> project/proofs/Witnesses.antt:111:5",
-            "--> project/proofs/Witnesses.antt:144:5",
-            "framed true original",
-            "framed true changed",
-            "reject-cross fourteen true false",
-        ),
-    ),
-    "P8": (
-        [(SRC, "visit(key, &items[3], e)", "visit(key, &items[4], e)")],
-        (
-            "error:",
-            "--> project/proofs/Lib.antt:72:5",  # lookup-returns
-            "lookup-ensures-as-written",
-            "known.args.key known.args.items known.visit-a.result.1",
-            "lookup known.args.key.now known.args.items.now",
-        ),
-    ),
-    "P9": (
         [
             (SRC, "return (true, None);", "return prior;"),
-            (SPEC, "cond prior.0 none (some value)", "cond prior.0 prior.1 (some value)"),
+            (
+                SPEC,
+                "cond prior.0 none (some value)",
+                "cond prior.0 prior.1 (some value)",
+            ),
         ],
-        (
-            "error:",
-            "--> project/proofs/Orders.antt:69:29",
-            "visit-rule key item prior = refl",
-            "--> project/proofs/Orders.antt:83:33",
-            "keep-summary true value [ x ] = refl",
-            "--> project/proofs/Orders.antt:131:31",
-            "commute true true a b prior = refl",
-        ),
+        ("error:", f"{SEARCH}:", "keep-summary true value [ x ] = refl"),
     ),
+    # Last-match semantics.
+    "P8": (
+        [(SRC, "return (true, None);", "return (true, Some(&item.1));")],
+        goals("visit", "specs.visit"),
+    ),
+    # Compare roots with a different key during the scan.
+    "P9": (
+        [
+            (
+                SRC,
+                "prior = visit(key, item, prior);",
+                'prior = visit("merged", item, prior);',
+            )
+        ],
+        ("error: `scan` has goals", f"{SRC}:", "loop-item"),
+    ),
+    # Methodically preserve contradictions.
     "P10": (
         [
             (
                 SRC,
-                '    row(\n        eight,\n        lookup("number", items),',
-                (
-                    '    if !same_text(items[0].0.as_str(), "number") { return None; }\n'
-                    '    row(\n        eight,\n        lookup("number", items),'
-                ),
-            ),
-            (
-                SPEC,
-                (
-                    "abbrev pub checked : Bool → List Pair → Option Bytes\n"
-                    "checked eight xs =\n    cond (eqb (length xs) 6) (by-name eight xs) none"
-                ),
-                (
-                    "abbrev pub first-number : List Pair → Bool\n"
-                    "first-number [] = false\n"
-                    'first-number (p ∷ _) = same_text p.0 (bytes "number")\n\n'
-                    "abbrev pub checked : Bool → List Pair → Option Bytes\n"
-                    "checked eight xs =\n    cond (eqb (length xs) 6 && first-number xs) (by-name eight xs) none"
-                ),
-            ),
+                "Some([s, m, a])",
+                "Some([s, a, m])",
+            )
         ],
-        (
-            "error:",
-            "--> project/proofs/Orders.antt:182:13",  # order-invariant
-            "cond (eqb (perm-size moves i) 6)",
-            "&& first-number xs` (required)",
-            "--> project/proofs/Orders.antt:443:8",  # reordered-packet
-            "expected type `tree false (as_object reordered-pairs) ≡ some (99 ∷ 48 ∷ 48 ∷ [])`",
-        ),
+        goals("assemble", "specs.assemble"),
     ),
+    # Paired swap is caught by the independent packet theorem.
     "P11": (
-        [(CAL, "two(text[5], text[6]),", "two(text[6], text[5]),")],
-        (
-            "error: `calendar-date_part` has goals",
-            "project/src/calendar.rt:",
-            "goal returns,",
-            "twin.date_part",
-        ),
+        [
+            (SRC, "Some([s, m, a])", "Some([s, a, m])"),
+            (SPEC, "some [ s, m, a ]", "some [ s, a, m ]"),
+        ],
+        ("error:", f"{LAWS}:", "packet-code false false true = refl"),
     ),
+    # Wrong field spelling.
     "P12": (
+        [(SRC, 'lookup("number", items)', 'lookup("id", items)')],
+        goals("fields", "specs.fields"),
+    ),
+    # Silently accept a mismatched number.
+    "P13": (
+        [
+            (
+                SRC,
+                "return same_bytes(n.as_str().as_bytes(), requested)",
+                'return same_bytes(requested, requested)',
+            )
+        ],
+        goals("ticket", "specs.ticket"),
+    ),
+    # The entire raw document must reach the reader unchanged.
+    "P14": (
+        [
+            (
+                CLI,
+                "dispatch(&line, raw)",
+                "dispatch(&line, input)",
+            )
+        ],
+        goals("process", "specs.Route", CLI),
+    ),
+    # Mistake CR for the first LF.
+    "P15": (
+        [(CLI, r"cut(input, b'\n')?", r"cut(input, b'\r')?")],
+        goals("process", "specs.Route", CLI),
+    ),
+    # Change the planner terminator.
+    "P16": (
+        [(CLI, r"line.push(b'\n');", r"line.push(b'\r');")],
+        goals("header", "specs.header", CLI),
+    ),
+    # Calendar digit positions.
+    "P17": (
+        [(CAL, "two(text[5], text[6]),", "two(text[6], text[5]),")],
+        goals("calendar-date_part", "twin.date_part", CAL),
+    ),
+    # Gregorian century exception.
+    "P18": (
         [
             (CAL, "year % 400 == 0", "year % 100 == 0"),
             (RULES, "eqb (year % 400) 0", "eqb (year % 100) 0"),
         ],
-        (
-            "error:",
-            "project/proofs/Times.antt:",
-            "common-1900 = refl",
-            "common-parse refl (sample-moves common-text)",
-        ),
+        witness("common-1900", TIMES),
     ),
-    "P13": (
+    # A multiple of 400 must remain a leap year.
+    "P19": (
         [
             (CAL, "year % 400 == 0", "year % 800 == 0"),
             (RULES, "eqb (year % 400) 0", "eqb (year % 800) 0"),
         ],
-        (
-            "error:",
-            "project/proofs/Times.antt:",
-            "leap-2000 = refl",
-            "omega, leap-parse, leap-fine, refl",
-        ),
+        witness("leap-2000", TIMES),
     ),
-    "P14": (
+    # Leap seconds remain excluded.
+    "P20": (
         [
             (CAL, "    s < 60", "    s < 61"),
             (RULES, "ltb second 60", "ltb second 61"),
         ],
-        ("error:", "project/proofs/Times.antt:", "no-leap-second = refl"),
+        witness("no-leap-second", TIMES),
+    ),
+    # Paired selector of an irrelevant field.
+    "P21": (
+        [
+            (SRC, 'lookup("state", items)', 'lookup("title", items)'),
+            (
+                SPEC,
+                '(lookup (bytes "state") xs)',
+                '(lookup (bytes "title") xs)',
+            ),
+        ],
+        # The independent laws (profile-tree, observed) keep literal "state";
+        # the diagnostic names the clash, not the declaration.
+        ("error:", f"{LAWS}:", '`"state"` (expected) and the other has `"title"`'),
+    ),
+    # Contradictory status is not a projection failure.
+    "P22": (
+        [
+            (
+                SRC,
+                "    Some([s, m, a])",
+                "    if m != a { return None; }\n    Some([s, m, a])",
+            )
+        ],
+        goals("assemble", "specs.assemble"),
+    ),
+    # Require the explicit first-LF evidence in the public relation.
+    "P23": (
+        [
+            (
+                ROUTE,
+                "Valid h n =\n    Lacks 10 h\n    × (a : Bytes)",
+                "Valid h n =\n    (a : Bytes)",
+            )
+        ],
+        ("error:", f"{ROUTE}:", "explicit-line-guard h n evidence = evidence.0"),
+    ),
+    # Paired collapse of the state codes.
+    "P24": (
+        [
+            (SRC, "return b'o';", "return b'c';"),
+            (
+                SPEC,
+                'cond (same_text s (bytes "open")) 111',
+                'cond (same_text s (bytes "open")) 99',
+            ),
+        ],
+        witness("state-code true", LAWS),
+    ),
+    # Admit an otherwise valid timestamp with surplus bytes.
+    "P25": (
+        [
+            (CAL, "if text.len() != 20 {", "if text.len() < 20 {"),
+            (RULES, "eqb (length xs) 20", "leb 20 (length xs)"),
+        ],
+        witness("exact-timestamp-width", LAWS),
+    ),
+    # Give April 31 days and May 30 days on both sides.
+    "P26": (
+        [
+            (CAL, "if month == 4 {", "if month == 5 {"),
+            (RULES, "eqb month 4 ||", "eqb month 5 ||"),
+        ],
+        witness("no-april-thirty-one", TIMES),
+    ),
+    # Repeated root names must never yield the first value.
+    "P27": (
+        [
+            (
+                SPEC,
+                "summary (_ ∷ _ ∷ _) = (true, none)",
+                "summary (j ∷ _ ∷ _) = (true, some j)",
+            )
+        ],
+        witness("repeated-root x y", LAWS),
     ),
 }
 
 
+def container_only():
+    if (
+        Path.cwd() != Path("/opt/site")
+        or not Path("/.dockerenv").is_file()
+        or Path(".git").exists()
+    ):
+        raise RuntimeError("Use only inside a disposable build container")
+
+
 def exercise():
-    if Path.cwd() != Path("/opt/site") or not Path("/.dockerenv").is_file() or Path(".git").exists():
-        raise RuntimeError("Use only inside the disposable build container")
-    if not __debug__ or attempt(TARGET)[0]:
-        raise RuntimeError("a green build and enabled assertions are required")
+    container_only()
+    if attempt(TARGET)[0]:
+        raise RuntimeError("a green projector baseline is required")
+
+    for path in (SRC, SPEC, CLI, CAL, RULES, SEARCH, LAWS, WITNESSES, TIMES, ROUTE):
+        source = Path(path)
+        if not source.is_file() or source.resolve() != Path.cwd() / source:
+            raise RuntimeError(f"unexpected source path: {path}")
+
     failures = []
+
     for label, (edits, markers) in FAULTS.items():
-        original = {name: Path(name).read_text() for name, _, _ in edits}
-        assert len(original) == len(edits)
+        original = {path: Path(path).read_bytes() for path, _, _ in edits}
+
+        if len(original) != len(edits):
+            raise RuntimeError(f"{label} expects at most one edit per file")
+
+        replacements = {}
+        for path, old, new in edits:
+            source = original[path].decode("utf-8")
+            if not old or old == new or source.count(old) != 1:
+                raise RuntimeError(f"{label} expected one site in {path}: {old!r}")
+            replacements[path] = source.replace(old, new).encode("utf-8")
+
         try:
-            for name, old, new in edits:
-                assert original[name].count(old) == 1
-                Path(name).write_text(original[name].replace(old, new))
+            for path, data in replacements.items():
+                Path(path).write_bytes(data)
+
             rc, output = attempt(TARGET)
             Path(label + ".log").write_text(output)
-            matched = rc == 1 and all(m in output for m in markers)
-            if not matched:
+
+            missing = [marker for marker in markers if marker not in output]
+            caught = rc == 1 and not missing
+            if not caught:
                 failures.append(label)
         finally:
-            for name, baseline in original.items():
-                Path(name).write_text(baseline)
-            restored = attempt(TARGET)[0]
+            for path, data in original.items():
+                Path(path).write_bytes(data)
+
+            restored, restore_log = attempt(TARGET)
+            if restored:
+                Path(label + ".restore.log").write_text(restore_log)
+                raise RuntimeError(f"baseline failed after {label}")
+
         print(
             json.dumps(
                 {
                     "test": label,
                     "rc": rc,
-                    "proof_failure": matched,
+                    "proof_failure": caught,
                     "restored": restored,
+                    "missing_markers": missing,
                     "diagnostics": [
-                        s[:180]
-                        for s in output.splitlines()
-                        if s.lstrip().startswith(("error:", "-->", "goal "))
-                    ][:8],
+                        line[:200]
+                        for line in output.splitlines()
+                        if line.lstrip().startswith(("error:", "-->", "goal "))
+                    ][:10],
                 },
                 ensure_ascii=False,
             ),
             flush=True,
         )
-        if restored:
-            raise RuntimeError(f"baseline failed after {label}")
+
     if failures:
         raise RuntimeError(f"review diagnostics for {failures}")
 

@@ -1,0 +1,48 @@
+Rattle MCP Server
+Copyright 2026 Shane Martin
+
+Licensed under the Apache License, Version 2.0.
+See LICENSE.
+
+This product includes software developed at Anthropic PBC.
+
+Rattle
+Copyright 2026 Anthropic PBC
+https://github.com/anthropics/rattle
+Revision 3237c1496bb7566637d2bacf51c67d8c984d4e56
+Apache License, Version 2.0
+
+The native programs use Rattle's standard library and CLI support.
+Some source files and proof structures are adapted from the Rattle
+examples. Adapted files identify their origins.
+
+coilson
+Copyright 2026 the coilson authors
+https://github.com/iluebbe/coilson
+Revision 2d7e38c153ea8cd4dddeb8e41cc216ddd5085c11
+Apache License, Version 2.0
+
+Rattle HTTPS & TLS
+Copyright 2026 Shane Martin
+https://github.com/martinshane/rattle-https-tls
+Revision 55aeaec520671e8db30a32089fd739899f76eb2f
+Apache License, Version 2.0
+
+BearSSL 0.6
+https://bearssl.org/
+The runtime distribution includes its upstream license in THIRD_PARTY.
+
+The runtime distribution also includes notices for the Rattle library
+components in THIRD_PARTY and distribution copyright information under
+/usr/share/doc.
+
+The HTTPS transport uses compiled trust anchors derived from ISRG Root
+X1, ISRG Root X2 and USERTrust ECC Certification Authority.
+
+Model Context Protocol
+https://modelcontextprotocol.io/
+The Python adapter implements a restricted stdio protocol profile.
+The official Python MCP SDK is used for integration testing.
+
+The test corpus includes public GitHub API responses and synthetic
+variants. Third-party content retains its original ownership.

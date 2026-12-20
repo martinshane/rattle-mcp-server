@@ -1,0 +1,262 @@
+-- SPDX-License-Identifier: Apache-2.0
+--
+-- Public laws needed by offline and live consumers.
+
+from Prim.Native.Nat use ℕ, ◌≤◌
+from Rattle.coilson.specs.Read use AreUtf8, read
+from Rattle.coilson.types use
+    Bool as Truth, Null, String as Str, tree-Json as Json,
+    tree-Json-Object-pair-list-back as back
+from Rattle.core.specs.Lemmas.Text.Pattern use text_eq-eq
+from Rattle.projection.specs use
+    Admits, Bytes, Document, Pair, Profile, Search,
+    as_object, assemble, by-name, collect, facts, fields,
+    lookup, members, merged, numeral, pairs, row, stamp,
+    state, status-value, summary, ticket, tree, values
+from Rattle.projection.specs.Calendar use utc
+from native.List use get_or, length
+from std.Bool use Bool, cond, false, true
+from std.List use List, [], ◌∷◌
+from std.Logic use inl, inr, ◌≢◌, ◌⊎◌
+from std.Option use Option, none, none-ne-some, some, some-injective
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+from text.TextBytes use bytes
+
+-- ---- Generated list conversion
+
+pub pairs-back : (xs : List Pair) → pairs (back xs) ≡ xs
+pairs-back [] = refl
+pairs-back ((key, value) ∷ xs) =
+    ap (λ rest. (key, value) ∷ rest) (pairs-back xs)
+
+pub fields-as : (n : Bytes) (xs : List Pair)
+    → fields n xs ≡ by-name n xs
+unfolding members
+fields-as n xs = ap (by-name n) (pairs-back xs)
+
+-- ---- Independent admission and multiplicity controls
+
+pub exact-timestamp-width :
+    stamp (Str (bytes "2026-01-01T00:00:00Z\n")) ≡ 0
+exact-timestamp-width = refl
+
+pub repeated-root : (x y : Json)
+    → summary [ x, y ] ≡ (true, none)
+repeated-root x y = refl
+
+-- ---- Successful projection
+
+pub admitted-code : (present : Bool) (moment : Json)
+    → Admits present moment
+    → stamp moment ≡ cond present 49 48
+admitted-code false moment absent = ap stamp absent
+admitted-code true moment (text, same, good) =
+    ap stamp same ∙ ap (λ b. cond b 49 0) good
+
+state-code : (opened : Bool)
+    → state (status-value opened) ≡ cond opened 111 99
+state-code true = refl
+state-code false = refl
+
+packet-code : (s m a : Bool)
+    → assemble true (cond s 111 99) (cond m 49 48)
+        (cond a 49 48) ≡ some (facts s m a)
+packet-code false false false = refl
+packet-code false false true = refl
+packet-code false true false = refl
+packet-code false true true = refl
+packet-code true false false = refl
+packet-code true false true = refl
+packet-code true true false = refl
+packet-code true true true = refl
+
+pub profile-tree :
+    (n : Bytes) (s m a : Bool) (moment : Json) (xs : List Pair)
+    → Profile n s m a moment xs
+    → tree n (as_object xs) ≡ some (facts s m a)
+unfolding row
+profile-tree n s m a moment xs (num, status, flag, date, admitted) =
+    let number-ok : ticket n (numeral n) ≡ true =
+      (text_eq-eq n n).1 refl in
+    fields-as n xs
+    ∙ (λ i. collect n
+        (summary (num i)).1
+        (summary (status i)).1
+        (summary (flag i)).1
+        (summary (date i)).1)
+    ∙ (λ i. assemble
+        (number-ok i)
+        (state-code s i)
+        (cond m 49 48)
+        (admitted-code a moment admitted i))
+    ∙ packet-code s m a
+
+pub profile-document :
+    (n raw : Bytes) (s m a : Bool)
+    (moment : Json) (xs : List Pair)
+    → length raw ≤ 1048576
+    → read 128 raw ≡ some (as_object xs)
+    → AreUtf8 (as_object xs)
+    → Profile n s m a moment xs
+    → Document n raw (facts s m a)
+unfolding Document
+profile-document n raw s m a moment xs small parsed fine profile =
+    (as_object xs, small, parsed, fine,
+      profile-tree n s m a moment xs profile)
+
+-- ---- A successful lookup has exactly one decoded root value
+
+pub singleton :
+    (xs : List Json) (value : Json)
+    → (summary xs).1 ≡ some value
+    → xs ≡ [ value ]
+singleton [] value hit =
+    absurd (none-ne-some value hit)
+singleton [ x ] value hit =
+    ap (λ j. [ j ]) (some-injective x value hit)
+singleton (_ ∷ _ ∷ _) value hit =
+    absurd (none-ne-some value hit)
+
+abbrev Found :
+    Bytes → Option Json → Option Json →
+    Option Json → Option Json → Type 0
+Found n a b c d =
+    (x : Json) × (y : Json) × (z : Json) × (w : Json)
+    × (a ≡ some x)
+    × (b ≡ some y)
+    × (c ≡ some z)
+    × (d ≡ some w)
+    × (ticket n x ≡ true)
+    × (stamp w ≢ 0)
+
+accepted-code :
+    (ok : Bool) (s m a : ℕ) (packet : Bytes)
+    → assemble ok s m a ≡ some packet
+    → (ok ≡ true) × (a ≢ 0)
+accepted-code false s m a packet hit =
+    absurd (none-ne-some packet hit)
+accepted-code true s m a packet hit =
+    (refl, λ zero.
+      none-ne-some packet
+        (sym (ap (assemble true s m) zero) ∙ hit))
+
+found :
+    (n : Bytes) (a b c d : Option Json) (packet : Bytes)
+    → collect n a b c d ≡ some packet
+    → Found n a b c d
+unfolding row
+found _ none _ _ _ packet hit =
+    absurd (none-ne-some packet hit)
+found _ (some _) none _ _ packet hit =
+    absurd (none-ne-some packet hit)
+found _ (some _) (some _) none _ packet hit =
+    absurd (none-ne-some packet hit)
+found _ (some _) (some _) (some _) none packet hit =
+    absurd (none-ne-some packet hit)
+found n (some x) (some y) (some z) (some w) packet hit =
+    let ok =
+      accepted-code (ticket n x) (state y) (merged z)
+        (stamp w) packet hit in
+    (x, y, z, w, refl, refl, refl, refl, ok.0, ok.1)
+
+abbrev pub Observed : Bytes → List Pair → Type 0
+Observed n xs =
+    (x : Json) × (y : Json) × (z : Json) × (w : Json)
+    × (values (bytes "number") xs ≡ [ x ])
+    × (values (bytes "state") xs ≡ [ y ])
+    × (values (bytes "merged") xs ≡ [ z ])
+    × (values (bytes "merged_at") xs ≡ [ w ])
+    × (ticket n x ≡ true)
+    × (stamp w ≢ 0)
+
+pub observed :
+    (n : Bytes) (xs : List Pair) (packet : Bytes)
+    → tree n (as_object xs) ≡ some packet
+    → Observed n xs
+observed n xs packet good =
+    let (x, y, z, w, hx, hy, hz, hw, same, date) =
+      found n
+        (lookup (bytes "number") xs)
+        (lookup (bytes "state") xs)
+        (lookup (bytes "merged") xs)
+        (lookup (bytes "merged_at") xs)
+        packet (sym (fields-as n xs) ∙ good) in
+    (x, y, z, w,
+     singleton (values (bytes "number") xs) x hx,
+     singleton (values (bytes "state") xs) y hy,
+     singleton (values (bytes "merged") xs) z hz,
+     singleton (values (bytes "merged_at") xs) w hw,
+     same, date)
+
+abbrev pub Relevant : Bytes → Type 0
+Relevant key =
+    (key ≡ bytes "number")
+    ⊎ ((key ≡ bytes "state")
+       ⊎ ((key ≡ bytes "merged")
+          ⊎ (key ≡ bytes "merged_at")))
+
+pub relevant-singleton :
+    (n key : Bytes) (xs : List Pair)
+    → Relevant key
+    → Observed n xs
+    → (j : Json) × (values key xs ≡ [ j ])
+relevant-singleton n key xs (inl same)
+    (x, y, z, w, a, b, c, d, ok, date) =
+    (x, ap (λ k. values k xs) same ∙ a)
+relevant-singleton n key xs (inr (inl same))
+    (x, y, z, w, a, b, c, d, ok, date) =
+    (y, ap (λ k. values k xs) same ∙ b)
+relevant-singleton n key xs (inr (inr (inl same)))
+    (x, y, z, w, a, b, c, d, ok, date) =
+    (z, ap (λ k. values k xs) same ∙ c)
+relevant-singleton n key xs (inr (inr (inr same)))
+    (x, y, z, w, a, b, c, d, ok, date) =
+    (w, ap (λ k. values k xs) same ∙ d)
+
+pub wrong-spelling :
+    (n actual : Bytes) (xs : List Pair)
+    → actual ≢ n
+    → values (bytes "number") xs ≡ [ numeral actual ]
+    → ¬ (Observed n xs)
+wrong-spelling n actual xs different spelling
+    (x, y, z, w, a, b, c, d, ok, date) =
+    let same : x ≡ numeral actual =
+      ap (λ js. get_or js 0 Null) (sym a ∙ spelling) in
+    let hit : ticket n (numeral actual) ≡ true =
+      sym (ap (ticket n) same) ∙ ok in
+    different ((text_eq-eq actual n).0 hit)
+
+pub bad-time :
+    (n text : Bytes) (xs : List Pair)
+    → utc text ≡ false
+    → values (bytes "merged_at") xs ≡ [ Str text ]
+    → ¬ (Observed n xs)
+bad-time n text xs invalid spelling
+    (x, y, z, w, a, b, c, d, ok, date) =
+    let same : w ≡ Str text =
+      ap (λ js. get_or js 0 Null) (sym d ∙ spelling) in
+    date (ap stamp same ∙ ap (λ b. cond b 49 0) invalid)
+
+pub document-unique :
+    (n raw p q : Bytes)
+    → Document n raw p
+    → Document n raw q
+    → p ≡ q
+unfolding Document
+document-unique n raw p q
+    (x, sx, rx, fx, px) (y, sy, ry, fy, py) =
+    let same = some-injective x y (sym rx ∙ ry) in
+    some-injective p q
+      (sym px ∙ ap (tree n) same ∙ py)
+
+pub document-observed :
+    (n raw packet : Bytes) (xs : List Pair)
+    → read 128 raw ≡ some (as_object xs)
+    → Document n raw packet
+    → Observed n xs
+unfolding Document
+document-observed n raw packet xs parsed
+    (j, small, actual, fine, projected) =
+    let same = some-injective (as_object xs) j
+        (sym parsed ∙ actual) in
+    observed n xs packet (ap (tree n) same ∙ projected)

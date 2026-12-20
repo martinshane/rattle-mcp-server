@@ -1,0 +1,244 @@
+-- SPDX-License-Identifier: Apache-2.0
+--
+-- Exact dispatch, output vocabulary, invalid-input priority,
+-- and projection through an actual parsed HTTP response.
+
+from Prim.Native.Nat use ℕ, ◌≤◌
+from Rattle.exchange.specs use
+    Assess, Bytes, Interpret, Invalid, Judge, Limited, Missing,
+    Outcome, Packet, Projected, Unavailable, bounded, remaining
+from Rattle.exchange.specs.Laws use
+    forbidden-independent, within
+from Rattle.offline.specs use
+    Correct, Denied, Dispatch, Exit, Given, Route, Selected,
+    Table, Valid, code, encode, frame, header, output, ticket
+from Rattle.outbound.specs use Args, Frame, prepared
+from Rattle.outbound.specs.Grammar use planned, refused
+from Rattle.projection.specs use Document
+from Rattle.response.specs use Reply, parse
+from Rattle.std.specs.System.Path.Parts use Lacks
+from Rattle.url.specs use split
+from Rattle.url_grammar.specs.Grammar use split_iff
+from native.List use length
+from std.Bool use false
+from std.List use []
+from std.Logic use inl, inr, ◌↔◌
+from std.Option use none, some
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- ---- The native outcome encoder satisfies the external table
+
+pub selected : (input : Bytes) (o : Outcome)
+    → Correct input o
+    → Selected input (encode o).0 (encode o).1
+unfolding Denied
+selected input (Packet p) hit = (refl, hit)
+selected input Invalid hit = inl (refl, hit)
+selected input Missing hit = inr (inl (refl, hit))
+selected input Limited hit = inr (inr (inl (refl, hit)))
+selected input Unavailable hit = inr (inr (inr (refl, hit)))
+
+to-table : (input out : Bytes) (status : ℕ)
+    → Exit status input out
+    → Table (Correct input) status out
+unfolding Denied
+to-table input out status (inl (ok, hit)) =
+    (Packet out, hit, ok, refl)
+to-table input out status (inr (empty, inl (rc, hit))) =
+    (Invalid, hit, rc, empty)
+to-table input out status (inr (empty, inr (inl (rc, hit)))) =
+    (Missing, hit, rc, empty)
+to-table input out status (inr (empty, inr (inr (inl (rc, hit))))) =
+    (Limited, hit, rc, empty)
+to-table input out status (inr (empty, inr (inr (inr (rc, hit))))) =
+    (Unavailable, hit, rc, empty)
+
+from-table : (input out : Bytes) (status : ℕ)
+    → Table (Correct input) status out
+    → Exit status input out
+unfolding Denied
+from-table input out status (Packet p, hit, rc, equal) =
+    inl (rc, subst (λ q. Correct input (Packet q)) (sym equal) hit)
+from-table input out status (Invalid, hit, rc, empty) =
+    inr (empty, inl (rc, hit))
+from-table input out status (Missing, hit, rc, empty) =
+    inr (empty, inr (inl (rc, hit)))
+from-table input out status (Limited, hit, rc, empty) =
+    inr (empty, inr (inr (inl (rc, hit))))
+from-table input out status (Unavailable, hit, rc, empty) =
+    inr (empty, inr (inr (inr (rc, hit))))
+
+pub exit-table : (input out : Bytes) (status : ℕ)
+    → Exit status input out
+      ↔ Table (Correct input) status out
+exit-table input out status =
+    (to-table input out status, from-table input out status)
+
+-- ---- Exact first-LF binding
+
+first : (h wire : Bytes)
+    → Lacks 10 h
+    → split 10 (frame h wire) ≡ (h, some wire)
+first h wire clean =
+    (split_iff 10 (frame h wire) h (some wire)).1
+      (clean, refl)
+
+pub valid-route : (h n wire : Bytes)
+    → Valid h n
+    → Correct (frame h wire) ≡ Interpret n wire
+valid-route h n wire (clean, a, b, valid) =
+    ap Route (first h wire clean)
+    ∙ ap (λ p. Given (ticket p) wire)
+        (planned (header h) (a, b, n) valid)
+
+-- No inspection of wire is required for the following equality.
+
+pub invalid-route : (h wire : Bytes)
+    → Lacks 10 h
+    → ((t : Args) → ¬ (Frame (header h) t))
+    → Correct (frame h wire) ≡ (λ o. o ≡ Invalid)
+invalid-route h wire clean bad =
+    ap Route (first h wire clean)
+    ∙ ap (λ p. Given (ticket p) wire)
+        (refused (header h) bad)
+
+pub no-line : (input h : Bytes)
+    → split 10 input ≡ (h, none)
+    → Correct input ≡ (λ o. o ≡ Invalid)
+no-line input h absent = ap Route absent
+
+pub invalid-exit : (input out : Bytes) (status : ℕ)
+    → Correct input ≡ (λ o. o ≡ Invalid)
+    → Exit status input out
+      ↔ ((status ≡ 2) × (out ≡ []))
+invalid-exit input out status bad =
+    let forward :
+        Exit status input out
+        → (status ≡ 2) × (out ≡ []) =
+      λ ended.
+        let (o, hit, rc, written) = to-table input out status ended in
+        let bad-o : o ≡ Invalid =
+          subst (λ relation. relation o) bad hit in
+        (rc ∙ ap code bad-o, written ∙ ap output bad-o) in
+    let backward :
+        (status ≡ 2) × (out ≡ [])
+        → Exit status input out =
+      λ end.
+        from-table input out status
+          (Invalid,
+           subst (λ relation. relation Invalid) (sym bad) refl,
+           end.0, end.1) in
+    (forward, backward)
+
+pub invalid-wins : (h wire out : Bytes) (status : ℕ)
+    → Lacks 10 h
+    → ((t : Args) → ¬ (Frame (header h) t))
+    → Exit status (frame h wire) out
+      ↔ ((status ≡ 2) × (out ≡ []))
+invalid-wins h wire out status clean bad =
+    invalid-exit (frame h wire) out status
+      (invalid-route h wire clean bad)
+
+-- ---- Valid planner lines and completely framed replies
+
+pub parsed-route : (h n wire : Bytes) (r : Reply)
+    → Valid h n
+    → length wire ≤ 1179648
+    → parse false wire ≡ some r
+    → Correct (frame h wire)
+      ≡ Judge n r.head.status r.head.headers r.body
+parsed-route h n wire r valid small parsed =
+    valid-route h n wire valid
+    ∙ ap (Assess n) (within wire small ∙ parsed)
+
+pub parsed-table :
+    (h n wire out : Bytes) (r : Reply) (status : ℕ)
+    → Valid h n
+    → length wire ≤ 1179648
+    → parse false wire ≡ some r
+    → Exit status (frame h wire) out
+      ↔ Table (Judge n r.head.status r.head.headers r.body) status out
+parsed-table h n wire out r status valid small parsed =
+    let route = parsed-route h n wire r valid small parsed in
+    ((λ end.
+       subst (λ relation. Table relation status out) route
+         (to-table (frame h wire) out status end)),
+     (λ tab.
+       from-table (frame h wire) out status
+         (subst (λ relation. Table relation status out)
+           (sym route) tab)))
+
+pub framing-refusal :
+    (h n wire : Bytes) (o : Outcome)
+    → Valid h n
+    → bounded wire ≡ none
+    → Correct (frame h wire) o
+      ↔ (o ≡ Unavailable)
+framing-refusal h n wire o valid bad =
+    let route = valid-route h n wire valid ∙ ap (Assess n) bad in
+    ((λ hit. subst (λ relation. relation o) route hit),
+     (λ hit. subst (λ relation. relation o) (sym route) hit))
+
+-- ---- The sole successful output is the projected packet
+
+pub success-only : (input p : Bytes)
+    → Exit 0 input p ↔ Correct input (Packet p)
+unfolding Denied
+success-only input p =
+    (forward, λ hit. inl (refl, hit))
+  where
+    forward : Exit 0 input p → Correct input (Packet p)
+    forward (inl (_, hit)) = hit
+    forward (inr (_, inl (rc, _))) = absurd (omega only rc)
+    forward (inr (_, inr (inl (rc, _)))) = absurd (omega only rc)
+    forward (inr (_, inr (inr (inl (rc, _))))) =
+        absurd (omega only rc)
+    forward (inr (_, inr (inr (inr (rc, _))))) =
+        absurd (omega only rc)
+
+pub packet-iff-document :
+    (h n wire p : Bytes) (r : Reply)
+    → Valid h n
+    → length wire ≤ 1179648
+    → parse false wire ≡ some r
+    → r.head.status ≡ 200
+    → Exit 0 (frame h wire) p
+      ↔ Document n r.body p
+packet-iff-document h n wire p r valid small parsed ok =
+    let route : Correct (frame h wire) ≡ Projected n r.body =
+      parsed-route h n wire r valid small parsed
+      ∙ ap (λ c. Judge n c r.head.headers r.body) ok in
+    ((λ end.
+       subst (λ relation. relation (Packet p))
+         route ((success-only (frame h wire) p).0 end)),
+     (λ doc.
+       (success-only (frame h wire) p).1
+         (subst (λ relation. relation (Packet p))
+           (sym route) doc)))
+
+-- ---- Arbitrary independent HTTP responses with matching observation
+
+pub two-forbidden :
+    (h k n m x y : Bytes) (r s : Reply) (a b : Outcome)
+    → Valid h n
+    → Valid k m
+    → length x ≤ 1179648
+    → length y ≤ 1179648
+    → parse false x ≡ some r
+    → parse false y ≡ some s
+    → r.head.status ≡ 403
+    → s.head.status ≡ 403
+    → remaining r.head.headers ≡ remaining s.head.headers
+    → Correct (frame h x) a
+    → Correct (frame k y) b
+    → a ≡ b
+two-forbidden h k n m x y r s a b
+    vh vk sx sy px py cr cs same left right =
+    let l = parsed-route h n x r vh sx px
+          ∙ ap (λ c. Judge n c r.head.headers r.body) cr in
+    let t = parsed-route k m y s vk sy py
+          ∙ ap (λ c. Judge m c s.head.headers s.body) cs in
+    forbidden-independent n m r.head.headers s.head.headers
+      r.body s.body a b same
+      (subst (λ relation. relation a) l left)
+      (subst (λ relation. relation b) t right)

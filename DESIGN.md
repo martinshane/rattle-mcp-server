@@ -1,49 +1,92 @@
-# A read-only pull-request status tool
+# Rattle MCP Server design
 
-## What is deliberately small
+## Scope
 
-Compare two calls for the same selector with valid sessions, available rate budget and working I/O. Both records must pass validation and agree on number, state, merged flag and merge time. Changing only the title or body should then leave the successful tool content and error flag unchanged. An invalid edit can instead turn that record into an error. This is about a tool result, not the behavior of a language model. The two offline snapshots retain only the PR number, state, merged flag and merge time from the public single-PR endpoint. The two required text fields use an empty title and a null body instead of the public text. Both PRs were closed; only the Awesome Rattle submission had been merged.[7][8][16]
+The server exposes one read-only MCP tool for public GitHub pull requests. It accepts repository coordinates, performs a bounded HTTPS lookup and returns a fixed status or error.
 
-The initial tool is `pr_status(snapshot)`. No repo, URL, arbitrary path, method, shell command, credential, callback, output template or additional argument is accepted. A rejected call cannot access a snapshot through the selector. Only `awesome-8` and `rattle-14` are valid. The server does not fetch or refresh anything. Its launcher mounts only the demo files, read-only, with no external network, no Docker socket and no credentials. One client, one process, sequential calls. These are operational controls, not formal guarantees about the host.
+A successful answer contains no text obtained from the pull request.
 
-## Protocol profile
+The native programs are separated so that the request policy, document policy, HTTP policy and result vocabulary can each be checked in an executable without foreign functions.
 
-Pin MCP 2025-11-25 over UTF-8 newline-delimited JSON-RPC on stdin/stdout. An `initialize` request negotiates that one version; the client signals `notifications/initialized` before discovery or invocation. Only the tools capability is advertised. Ping has an empty result. EOF ends the session. No batch, remote HTTP transport, credentials, resources, prompts or server-initiated requests.[1][2][15]
+## Data flow
 
-`tools/list` returns one static schema. `tools/call` returns one text item plus `isError`. Unknown methods/tools and malformed request structures use protocol errors. A disallowed selector or extra tool argument gives `invalid_snapshot`; invalid snapshot data or a contradictory triple gives `unavailable`. An unreadable selected file, a missing or timed-out executable, a nonempty stderr stream, an unexpected exit status or a noncanonical success payload yields a generic internal error (-32603). Valid notifications receive no reply. Invalid frames are drained to the next newline. No raw error details or titles appear in tool content. The caller's own ID is deliberately returned for correlation; the noninterference target does not cover metadata.[3][4][14]
+```text
+MCP client
+    |
+    | JSON-RPC over stdio
+    v
+server.py
+    |
+    | owner/repo/number + LF
+    v
+pr-live
+    |
+    +-- outbound::prepare
+    +-- outbound::origin
+    +-- tls::fetch
+    +-- exchange::interpret
+    |       +-- response::parse_closed
+    |       +-- projection::document
+    |               +-- coilson::read
+    |
+    | exactly three bytes on success
+    v
+pr-render
+    |
+    | one literal MCP result
+    v
+server.py
+    |
+    | JSON-RPC response
+    v
+MCP client
+```
 
-Our restricted profile admits exact integer IDs with absolute value below 2^53 or Unicode string IDs of at most 128 UTF-8 bytes. At most 4,096 distinct request IDs per session. IDs of accepted envelopes may not be reused. Readable out-of-profile IDs are returned on errors but not processed. The tool list has a single page and accepts no cursor. A rolling per-session window permits 12 tool invocations per second, then replies `rate_limited`. Each selector maps to a constant filename. Only that file is opened. Each MCP frame and each selected file has a separate 65,536-byte limit. Python decodes MCP frames and, only in reference mode, snapshot JSON. Its decoder rejects duplicate decoded keys, unpaired surrogates and non-finite numbers, and checks nesting depth (root at zero, depth at most 32). This is a bounded implementation, not full schema validation or conformance. Inputs that exceed a bound may change a result to an error; the intended equality applies only while both inputs remain supported. No timing or resource-independence claim.
+Python validates the MCP arguments and constructs the input line. The native planner validates the complete line again. Python never supplies a separate expected number or parses the GitHub response on the production path.
 
-## Permissions and verification boundaries
+The Python document model in [policy.py](policy.py) exists for independent tests.
 
-1. In the reference path, Python owns framing, static discovery, schema checks, lookup, JSON decoding, validation of UTC timestamps (`YYYY-MM-DDTHH:MM:SSZ` or null), and normalization. `state` must be exactly `open` or `closed`, the merge bit a Boolean, and the number an exact integer matching the selected snapshot. Free text is discarded. A wrong snapshot or incorrect mapping by this code is outside the native theorem.
-2. The pure Rattle library sees the first three bytes only: state `o` or `c`, merge bit `0` or `1`, timestamp presence `0` or `1`. The required table is `o00` → 1, `c00` → 2, `c11` → 3 and everything else → 0. A separate property compares arbitrary tails for the same prefix. This is **not** a proof about raw JSON.
-3. The audit and renderer programs require exactly three bytes and EOF. `check` produces one binary tag on success. `render` produces the exact bytes of a successful tool result, not an ID, newline or RPC envelope. Its `rendered_suffix` theorem compares the encoded library classifications before enforcing framing. Each program has a separate `main` contract: invalid input gives status 2 with no output; discard any partial output on I/O failure. The input reader buffers to EOF: do not expose it directly to an untrusted stream. Program guarantees depend on Rattle's trusted base and available resources, not unconditional progress.[17]
-4. Only `render` is staged in the reference demo. Python requires exit zero, empty stderr and exact membership in the three approved byte strings. It decodes that result and serializes the outer envelope. This allowlist does not decide whether an approved result matches the input: that depends on the verified renderer and correct staging. The four-second timeout is not an output-volume limit. The adapter captures the child streams in memory and assumes the checked executable has not been replaced. The SDK tests compare decoded results, including error status; they do not prove equivalence of raw messages. The negative control swaps the facts while leaving the misleading text in place.
+## MCP adapter
 
-## Opt-in six-field profile
+[server.py](server.py) implements a restricted MCP stdio session for `2025-11-25` and `2025-06-18`.
 
-The `--six-field` switch is fixed by the local launcher, not a tool argument. The staged `profile` directory adds the linked `project` program. Python checks the selector against the allowlist, reads at most 65,537 bytes and rejects an oversized file before launching the child. It does not parse the snapshot. The projector's private stdin format is exactly `awesome-8` or `rattle-14` in ASCII followed by one LF and then the original file bytes through EOF. The ten-byte header is outside the document cap. CRLF is not a valid header terminator; JSON whitespace after the required LF belongs to the document. This framing is internal, not part of MCP.
+A supported requested version is echoed. Other versions receive the latest supported version, `2025-11-25`. The client decides whether it can continue.
 
-`Accept` requires the entire input to equal a permitted header concatenated with a document satisfying `Document` for that selector. `unframe` shows there is no alternative split or selector that can justify success. `wrong-number` rules out a result for a supported record under the other name. `malformed` rules out an unrecognized header. On completed, successful I/O a rejected input exits 2 without output. Python translates that rejection to `unavailable`, without fallback. On success it validates the packet alphabet and forwards the same three bytes to `render`. A contradictory packet is refused there. Unexpected child output, timeouts and execution failures are infrastructure errors.
+The two supported versions share the tool discovery and call shapes used here, the read-only and open-world annotations, text content and `isError`. The server offers no structured output schema, task support or batching.
 
-`project` uses the `coilson/` tree at commit `2d7e38c153ea8cd4dddeb8e41cc216ddd5085c11`. Before building, [the importer](scripts/verify_coilson.py) checks the pinned tree ID with Git replacements disabled and compares the container's directory and regular-file paths and file contents with the raw Git objects. A fresh build installs those bytes first; a prepared build only checks them. This assumes a trusted local Git installation and object store, a trusted disposable container and no concurrent edits. It does not authenticate the upstream author or compare filesystem metadata.
+The March 2025 protocol's batching requirements and the different November 2024 tool metadata are outside this profile.
 
-We use Coilson's list of ordered, decoded members, never its last-match lookup. Other candidates remain research leads.[11][12][13] No general JSON equivalence claim: the reader contract is relative to Coilson’s `read 128` and `AreUtf8`. The projection requires exactly six members in any order. Escaped spellings of the names are fine; omissions, repeats, unknown keys and nested values are not. The number token is exactly `8` for `awesome-8` or `14` for `rattle-14`, state is `open` or `closed`, merged is a Boolean, and merge time is null or a valid UTC timestamp in the profile below. Title is a string; body is null or a string.
+The supported operations are initialization, initialized notification, ping, tool discovery and `pr_status`. The tool advertises read-only and open-world behavior.
 
-[The order proof](project/proofs/Orders.antt) separates the implementation from its specification. The implementation scans the six members once per required name. Its state distinguishes no match, one match and multiple matches; no later match can undo a duplicate. The specification instead collects every matching value and requires a singleton. `exact-keys` shows that success requires six members and exactly one value for each name. `order-invariant` preserves projection, including refusal, under permutations of the decoded pairs. `wrong-number-orders` extends the number check to every such order.
+The adapter reads one UTF-8 JSON value per line. It rejects duplicate decoded object names, non-finite numbers, invalid Unicode, excessive nesting and messages larger than 65,536 bytes excluding LF.
 
-### Which times count?
+Supported IDs are integers with absolute value below 2^53 or strings of at most 128 UTF-8 bytes. Clients must keep IDs unique throughout a session.
 
-[The calendar specification](project/specs/Calendar.antt) checks decoded bytes, not JSON escape spelling. A timestamp has exactly 20 ASCII bytes, `YYYY-MM-DDTHH:MM:SSZ`, on the proleptic Gregorian calendar. Years run from 0001 through 9999; February has 29 days in years divisible by four except centuries not divisible by 400. Hours run from 00 through 23; minutes and seconds from 00 through 59. No offsets, fractions, leap seconds or rollover from `24:00:00`. This validates a date, not whether a merge happened at that time. The reference adapter also checks the hour before calling its ISO parser.
+The adapter uses a FIFO queue and set to remember the latest 4,096 distinct IDs. It rejects duplicates still in that history. Eviction prevents the history limit from terminating a long-running session. It also means that the server cannot detect every historical duplicate.
 
-[The native check](project/src/calendar.rt) distinguishes a valid string (ASCII `1` in the packet), null (ASCII `0`) and invalid input (no packet). [The proof](project/proofs/Times.antt) retains the original `raw-independent-orders` examples and generalizes them with `raw-independent-times`. Consider two documents of at most 65,536 bytes each, framed with the same matching selector. Their complete parses must be UTF-8-valid instances of the six-field profile with the same PR number, state and merge flag. The times must both be null or both valid, but need not be equal. Field order, title, body, whitespace and escape spelling may change at the same time. `invalid-time-exact` rules out a packet for an invalid date string in an otherwise supported record. `wrong-time-number-exact` rules out a packet for a mismatched selector regardless of the date value.
+A readable string or integer ID is preserved in an error response. An error without a determinable ID carries JSON null, following JSON-RPC 2.0 section 5. Valid notifications receive no reply.
 
-For the two valid inputs, the `exact` lemma rules out rejection. Both yield the same packet, even for contradictory facts. The separate renderer rejects the five contradictory packets. The proof does not include faithful forwarding of the original MCP selector, file selection or provenance, the pipe between programs, RPC framing, rate limits or failure reporting. The CLI reads to EOF before checking size; the host must bound input first. On an I/O failure discard partial output.
+The November 2025 MCP error schema permits an omitted ID in malformed-request cases. The official Python SDK's typed error model requires a string or integer. The null-ID behavior is consequently covered by raw-wire tests and is a limitation of malformed-message interoperability.
+
+Valid tool arguments contain exactly `owner`, `repo` and `number`. In particular a Boolean cannot serve as an integer argument.
+
+The adapter starts native children using absolute paths and an empty environment. The live deadline is 25 seconds. The renderer deadline is four seconds.
+
+A failed live process contributes no usable stdout. On success the adapter checks the three-byte packet's shape and passes the original bytes to the renderer. It accepts only the exact three permitted successful result encodings.
+
+The adapter decodes that result and serializes the surrounding JSON-RPC message. This final serialization remains trusted.
+
+### Rate limits
+
+A valid attempted lookup consumes one position in each of two rolling windows. The session allows eight calls per minute and 48 per hour.
+
+Malformed arguments do not consume a lookup. Transport and application failures do consume one.
+
+These counters belong to an individual server process. They cannot establish a global limit across different processes or machines sharing an IP address.
 
 ## Offline request planner
 
-`plan` is a separate checked program that sends nothing. Its input is one line, `owner/repo/number` followed by LF, then EOF. On success it writes the exact HTTP/1.1 request the live client is meant to send, and exits 0:
+`plan` is a separate checked program that sends nothing. Its input is one line, `owner/repo/number` followed by LF, then EOF. On success it writes the exact HTTP/1.1 request and exits 0.
 
 ```text
 GET /repos/{owner}/{repo}/pulls/{number} HTTP/1.1
@@ -55,36 +98,265 @@ Accept: application/vnd.github+json
 X-GitHub-Api-Version: 2022-11-28
 ```
 
-Every line ends with CRLF, and an empty line ends the request. The supported names are a documented subset of what GitHub allows. The owner has 1 to 39 ASCII letters, digits and `-`. The repository has 1 to 100 ASCII letters, digits, `.`, `_` and `-`, and is not `.` or `..`. The number is canonical decimal from 1 through 2147483647, with no sign and no leading zero. Anything else exits 2 with no output, including CRLF, trailing bytes, a fourth component, a URL or non-ASCII text.
+Every line ends with CRLF, and an empty line ends the request.
 
-[The outbound library](outbound/src/lib.rt) builds the request by joining fixed literals and the three validated fields. It does not call the HTTPS request builder. [The grammar proof](outbound/specs/Grammar.antt) states the accepted input independently as `Frame`: the whole line equals owner, `/`, repository, `/`, number and LF, with valid fields. `parse-exact` shows that parsing succeeds exactly on such lines, and `unique` that the split is unique. `bound` shows that any result comes from a valid line and is the literal request for its fields. `refused` and `refusal-exact` show that every other input yields nothing. `no-cr`, `no-lf` and `no-slash` show that accepted fields contain no CR, LF or `/`, so a field cannot add a header line or a path segment. The program's `main` contract restates this against the independent grammar in [its specification](plan/specs/Lib.antt). If a read or write fails, the pinned upstream CLI contract (`Exits` in `rattle/examples/zlib/cli/specs/Filter.antt`) requires status 1 and allows a partial correct prefix, so the caller discards output on any nonzero status.
+The supported names are a documented subset of what GitHub allows. The owner has 1 to 39 ASCII letters, digits and `-`. The repository has 1 to 100 ASCII letters, digits, `.`, `_` and `-`, excluding `.` and `..`. The number is canonical decimal from 1 through 2147483647, with no sign and no leading zero.
 
-The library also returns the number exactly as spelled in the request path. The live path is meant to use that same value for the response number check, so the request and the check cannot name different pull requests.
+Anything else exits 2 with no output, including CRLF, trailing bytes, a fourth component, a URL or non-ASCII text.
 
-[The witnesses](plan/proofs/Witnesses.antt) pin the planner's result for the two example PRs to literal bytes. They also apply the pinned rattle-https-tls request specification to the corresponding URLs, with this project's header list, and show it computes the same bytes (`https-example`). `origin-fixed` separately pins the transport origin `https://api.github.com/`. The origin and the Host line are each fixed to `api.github.com` by literal witnesses. The HTTPS request crate's header-safety theorem is not reused for arbitrary names; the field exclusions above take its place.
+[The outbound library](outbound/src/lib.rt) builds the request by joining fixed literals and the three validated fields. It does not call the HTTPS request builder.
 
-The HTTPS `url` and `request` crates come from martinshane/rattle-https-tls at commit `55aeaec520671e8db30a32089fd739899f76eb2f`. [The importer](scripts/verify_https.py) checks the pinned tree IDs with Git replacements disabled and compares the container's files with the raw Git objects, under the same assumptions as the Coilson importer.
+[The grammar proof](outbound/specs/Grammar.antt) states the accepted input independently as `Frame`. The whole line equals owner, `/`, repository, `/`, number and LF, with valid fields.
 
-[The planner test](test_plan.py) runs 1,391 distinct inputs through the linked program: 193 are accepted and 1,198 refused, each compared with a Python oracle that uses regular expressions and its own concatenation. The inputs try every byte value in each field position, every one-byte deletion from the two example lines, inserted delimiters, and the length and range boundaries. A host-side check confirms that the two example requests equal the HTTPS client's own runtime-tested requests, apart from the User-Agent value.
+- `parse-exact` shows that parsing succeeds exactly on such lines.
+- `unique` shows that the split is unique.
+- `bound` shows that any result comes from a valid line and is the literal request for its fields.
+- `refused` and `refusal-exact` show that every other input yields nothing.
+- `no-cr`, `no-lf` and `no-slash` show that accepted fields cannot add a header line or a path segment.
 
-This program says nothing about DNS, TLS, whether GitHub answers, redirects or what a live client does with the request.
+The program's `main` contract restates this against the independent grammar in [its specification](plan/specs/Lib.antt).
 
-## Native roadmap
+If a read or write fails, the pinned upstream CLI contract requires status 1 and permits a partial correct output prefix. The caller discards output on every nonzero status.
 
-Extra response fields remain out of scope for the six-field reader. General envelope encoding and the session state machine remain separate work. The request shape is now proven separately for every supported owner, repository and number (above). Next come a projection of complete GitHub responses with any extra fields, an offline HTTP response interpreter, and a live program that hands only the planned request to the pinned HTTPS client, with no redirects, no token, bounded responses and stable errors. DNS, certificates, transport and the origin's truthfulness remain distinct assumptions. No general claim of preventing prompt injection or controlling what an agent can do through other tools.
+The library also returns the number exactly as spelled in the request path. The live source retains that value for the response number check.
 
-## Sources
+[The witnesses](plan/proofs/Witnesses.antt) pin the planner's result for the two example PRs to literal bytes. They also apply the pinned HTTPS request specification to the corresponding URLs, with this project's header list, and show it computes the same bytes in `https-example`.
 
-[1] https://modelcontextprotocol.io/specification/2025-11-25/basic/lifecycle — lifecycle
-[2] https://modelcontextprotocol.io/specification/2025-11-25/basic/transports — transports
-[3] https://modelcontextprotocol.io/specification/2025-11-25/server/tools — tools
-[4] https://modelcontextprotocol.io/specification/2025-11-25/basic — basic
-[7] https://api.github.com/repos/mikamika06/awesome-rattle/pulls/8 — mikamika06/awesome-rattle/pulls/8
-[8] https://api.github.com/repos/anthropics/rattle/pulls/14 — anthropics/rattle/pulls/14
-[11] https://raw.githubusercontent.com/iluebbe/coilson/main/README.md — coilson
-[12] https://raw.githubusercontent.com/relationalproof/rason/main/README.md — rason
-[13] https://raw.githubusercontent.com/KiwiPopLLC/ravel-json/main/README.md — ravel-json
-[14] https://www.jsonrpc.org/specification — specification
-[15] https://modelcontextprotocol.io/specification/2025-11-25/basic/utilities/ping — ping
-[16] https://docs.github.com/en/rest/pulls/pulls — pulls#get-a-pull-request
-[17] https://raw.githubusercontent.com/anthropics/rattle/3237c1496bb7566637d2bacf51c67d8c984d4e56/rattle/docs/THREAT_MODEL.md — Rattle trust model, pinned
+`origin-fixed` separately pins the transport origin `https://api.github.com/`. The origin and the Host line are each fixed to `api.github.com` by literal witnesses. The HTTPS request crate's header-safety theorem is used only for comparison on the examples. The arbitrary-input argument relies on the planner's own grammar, literal request specification and field exclusions.
+
+The HTTPS `url` and `request` crates come from martinshane/rattle-https-tls at commit `55aeaec520671e8db30a32089fd739899f76eb2f`. [The importer](scripts/verify_https.py) checks the pinned tree IDs with Git replacements disabled and compares the container's files with raw Git objects.
+
+[The planner test](test_plan.py) exercises 1,391 inputs through the linked program. Its independent Python oracle accepts 193 and refuses 1,198. The inputs try every byte value in each field position, every one-byte deletion from the two example lines, inserted delimiters, and the length and range boundaries.
+
+A separate comparison checks that the two example requests equal the HTTPS client's own runtime-tested requests after accounting for the different User-Agent.
+
+The planner alone says nothing about DNS, TLS, whether GitHub answers or what a foreign transport does with the request.
+
+## JSON projection
+
+[The projection library](projection/src/lib.rt) receives the requested decimal number bytes and a raw response body.
+
+The document limit is 1,048,576 bytes. Coilson reads a complete JSON document with a maximum nesting depth of 128. Its object representation preserves member order and duplicate names. Numbers retain their original spelling.
+
+The projector examines only root object members using their decoded names.
+
+| Root member | Required value |
+|---|---|
+| `number` | One JSON number with exactly the requested decimal spelling |
+| `state` | One string equal to `open` or `closed` |
+| `merged` | One Boolean |
+| `merged_at` | One null or one accepted UTC string |
+
+Each of these four names must occur exactly once. For example, `state` and `st\u0061te` together cause refusal. An unrelated duplicate name does not affect projection. Nested values cannot satisfy a missing root field.
+
+The independent specification uses the list of values associated with each decoded name. A single occurrence must give a singleton list. The implementation tracks whether a value has already been observed, so a later match cannot silently replace the first one.
+
+See the [search proof](projection/proofs/Search.antt) and [projection laws](projection/specs/Laws.antt).
+
+### Calendar
+
+A non-null merge timestamp must decode to exactly 20 ASCII bytes in the form `YYYY-MM-DDTHH:MM:SSZ`.
+
+The accepted years are 0001 through 9999. The calendar uses Gregorian month lengths and the usual divisible-by-four, century and 400-year leap rules.
+
+Hours range from 00 to 23. Minutes and seconds range from 00 to 59. The reader rejects fractions, offsets, leap seconds, lowercase separators, bad padding and impossible dates.
+
+See the [calendar specification](projection/specs/Calendar.antt) and [independent calendar witnesses](project/proofs/Times.antt).
+
+### Independence and number binding
+
+The offline [projector](project/src/main.rt) accepts a planner line followed by the unchanged document bytes through EOF.
+
+The [profile proof](project/proofs/Profile.antt) relates the whole input to the selected number and the document specification.
+
+The [order and independence proof](project/proofs/Orders.antt) establishes `raw-independent-times` for two independently read documents.
+
+Both documents must meet the size, parsing and profile conditions. The validated request lines must provide the same number spelling. The state, merge flag and timestamp presence must agree.
+
+Under those conditions their correct projection results agree. Their unrelated members, field order and valid timestamp values may differ.
+
+`missing-or-multiple`, `missing-root`, `duplicate-root`, `wrong-number-exact` and `invalid-time-exact` separately establish refusal conditions.
+
+The proof permits different owners and repositories when the requested number agrees. It does not establish response repository identity.
+
+### Packet representation
+
+The first byte is `o` or `c`. The second is `0` or `1` for the merge flag. The third is `0` or `1` for timestamp presence.
+
+All eight combinations are representable. Projection preserves contradictory combinations so the classifier remains responsible for deciding whether the facts form a supported verdict.
+
+## HTTP interpretation
+
+[The exchange library](exchange/core/src/lib.rt) interprets a validated number and a complete HTTP/1.1 application byte sequence.
+
+The input limit is 1,179,648 bytes. The library calls the pinned `response::parse` implementation through `parse_wire`. Its contract uses `self_framed`, which is exactly `parse false`.
+
+The supported response profile permits up to eight informational responses, 16,384 total response-head bytes, 100 fields per head and 1,048,576 decoded body bytes.
+
+An ordinary response requires exact Content-Length or supported chunked framing. Chunked input permits up to 4,096 positive-size chunks and requires an empty trailer section. A response without an independent boundary is refused even if its bytes form a complete JSON document.
+
+The parser handles bodyless 204 and 304 responses under their HTTP-specific rules. Neither status can produce a successful packet.
+
+The parser refuses ambiguous lengths, conflicting transfer framing, malformed CRLF boundaries, unsupported transfer coding and incomplete framed bodies.
+
+The `framing-safe` theorem applies the HTTPS crate's independent `parse_safe` theorem with closure disabled. The `no-close-200` and `fixed-200` witnesses compare the same JSON body under absent framing and an exact Content-Length. The first is refused and the second exposes the expected body.
+
+This establishes framing relative to the supplied bytes. Authentication, completeness of the actual network exchange and response provenance remain transport responsibilities.
+
+### Status policy
+
+| Condition after successful framing | Outcome |
+|---|---|
+| 200 and accepted document | Packet |
+| 200 and refused document | Unavailable |
+| 404 | Missing |
+| 429 | Limited |
+| 403 with unique exhausted rate-limit evidence | Limited |
+| Other 403 | Unavailable |
+| Any other status, including redirects | Unavailable |
+
+A framing failure or application size violation is always Unavailable for a valid request.
+
+The 403 evidence consists of exactly one final-head field whose name equals `X-RateLimit-Remaining` under ASCII case folding. After trimming surrounding spaces and horizontal tabs, its entire value must equal the single byte `0`.
+
+Two occurrences, `00`, `0, 1` and an absent field all fail that condition.
+
+The [HTTP laws](exchange/core/specs/Laws.antt) establish the status table, header evidence condition and connection between a 200 response and the document relation.
+
+The header independence property applies after framing succeeds. A change to unrelated bytes that breaks framing can still cause an error.
+
+### Offline executable
+
+[The offline exchange program](exchange/src/main.rt) accepts a planner line followed by captured HTTP application bytes.
+
+| Exit | Stdout | Meaning |
+|---:|---|---|
+| 0 | Three bytes | Projected facts |
+| 1 | Possibly a partial prefix | I/O failure |
+| 2 | Empty | Invalid planner input |
+| 3 | Empty | Missing |
+| 4 | Empty | Limited |
+| 5 | Empty | Unavailable |
+
+An invalid planner line takes priority over the response. The response cannot repair an invalid line.
+
+The upstream CLI `Exits` contract permits status 1 when a read or write fails. `OnCourse` permits empty output or a prefix of a correct output following a complete read. The adapter discards stdout for every nonzero status. The other ordinary error exits require empty output.
+
+## Classification and rendering
+
+[The kernel](kernel/src/lib.rt) classifies the first three bytes of a byte slice. Its suffix theorem covers arbitrary additional bytes. Short or unknown prefixes are invalid.
+
+The executable input is stricter. Both the audit program and renderer require exactly three bytes followed by EOF.
+
+| Packet | Audit byte | Success text |
+|---|---:|---|
+| `o00` | 1 | `open` |
+| `c00` | 2 | `closed_unmerged` |
+| `c11` | 3 | `merged` |
+
+The audit byte is binary. The renderer instead writes the exact compact JSON object from its [literal specification](render/specs/Lib.antt), with no newline or request ID.
+
+All other packets are refused. The adapter converts renderer refusal to `unavailable`.
+
+The renderer proves equality to specified bytes. The meaning of those literal bytes as MCP JSON is reviewed and independently tested.
+
+## Live transport
+
+The [live source](live/src/main.rt) contains one syntactic call to `tls::fetch`.
+
+`authorize` calls `outbound::prepare`, obtains the fixed origin and retains the request bytes and borrowed number. A failed authorization returns before the call.
+
+`contact` constructs the request slice and destination reference. A local proof checks their relationship to the validated input and the buffer length immediately before the call.
+
+The response buffer contains 1,179,648 bytes. A successful return exposes a prefix of the final buffer. The source copies exactly that prefix into the receipt.
+
+`evaluate` interprets the receipt using the retained number. A missing transport response yields Unavailable. `encode` implements the same status vocabulary as the offline exchange.
+
+The [live specification](live/specs/Lib.antt) and [policy theorems](live/proofs/Policy.antt) connect authorization, receipt interpretation, error classes and packet output.
+
+### Exact scope of the conditional verdict
+
+The live binary declares one foreign axiom, `tls::ffi::https_exchange`.
+
+Its foreign contract requires a nonempty host of at most 253 bytes and a positive port. It preserves the output buffer length and bounds the signed result between -13 and the original buffer length.
+
+The contract leaves the actual response bytes arbitrary. It does not establish that any request was transmitted, identify a remote peer, establish authenticated closure or connect the response bytes to GitHub.
+
+The source-level authorization proof establishes the values of the locals at the call boundary. The reviewed source supplies those locals as arguments.
+
+The ordinary Rattle I/O trace does not provide an observable history of arbitrary foreign calls. Call ordering, argument placement and call count therefore also receive source review and structural mutation checks.
+
+The live result relation contains a receipt witness. A successful result must correspond to a bounded, accepted HTTP response and an accepted document under the requested number. The relation does not prove where the receipt originated.
+
+**No theorem covers the linked live executable.**
+
+The foreign verdict applies at the MIR level, conditional on the declared axiom. The trusted base additionally includes the backend's foreign-code handling, linker, C code, BearSSL, libc and other linked components.
+
+A false foreign axiom can invalidate all conditional guarantees.
+
+### Transport policy
+
+The transport uses TLS 1.2, hostname checking and three compiled trust anchors.
+
+- ISRG Root X1
+- ISRG Root X2
+- USERTrust ECC Certification Authority
+
+There is no system trust-store fallback or runtime anchor selection. The certificate verifier has a restricted profile and does not perform revocation checking.
+
+The C transport uses synchronous DNS resolution and a nominal 20-second exchange deadline. DNS can exceed that deadline. The adapter applies its own process timeout.
+
+The C implementation requires a clean TLS exchange and rejects bare TCP EOF or incomplete transmission. Its closure handling remains part of the trusted transport policy.
+
+The checked HTTP interpreter independently requires supported framing on the supplied bytes. None of its acceptance rules uses the successful transport return as evidence of a close-delimited body boundary.
+
+The fixed request path identifies the intended repository and pull request. The JSON projector checks the pull request number. Repository identity still relies on the request and trusted exchange.
+
+See the pinned [transport trust document](https://github.com/martinshane/rattle-https-tls/blob/55aeaec520671e8db30a32089fd739899f76eb2f/TRUST.md).
+
+## Build inputs and distribution
+
+The build uses the following revisions.
+
+| Component | Revision |
+|---|---|
+| Rattle | `3237c1496bb7566637d2bacf51c67d8c984d4e56` |
+| Coilson | `2d7e38c153ea8cd4dddeb8e41cc216ddd5085c11` |
+| Rattle HTTPS & TLS | `55aeaec520671e8db30a32089fd739899f76eb2f` |
+| Bazel | `9.3.1` |
+| Rust toolchain | `nightly/2026-08-15` |
+| BearSSL | `0.6` |
+
+[The root module](MODULE.bazel) pins the foreign toolchain, BearSSL archive and trust-anchor inputs. The tracked lockfile must be reviewed whenever dependency resolution changes.
+
+The importers use raw pinned Git objects for [Coilson](scripts/verify_coilson.py) and [HTTPS dependencies](scripts/verify_https.py).
+
+The toolchain image is pinned to `ghcr.io/martinshane/rattle-toolchain@sha256:31c9d8ccd5b2340cdeeaab08a767a8aa426a063632bd0c123c2c7d358234e137`. The local Rattle module override resolves inside that image.
+
+The [verification script](verify.sh) checks the Rattle revision and compiler SHA-256 `f33002fbf311d44a0c1d4df229dbcbed5bdb06e401a992fb12f615fdc35747e0`.
+
+`--config=recheck` sets `--define=checked=off`. Rattle runs the normal proof actions for the logic and library instead of substituting a trusted prechecked pack. This configuration retains ordinary Bazel action caching.
+
+The script compares native executables with their verdict files and checks the live sidecar against the pinned TLS inventory. The expected inventory SHA-256 is `7fffd1071aacd7c01c9168048c3150a74d84ad602545f0f99b3e56c8b6cfc07a`.
+
+The [runtime image](Dockerfile) packages the verified production executables together with the adapter, Python runtime, required libraries, notices, manifest and live axiom inventory.
+
+The image runs as an unprivileged numeric user. It requires DNS and outbound HTTPS. It requires no host volume, Docker socket, credentials or writable application directory.
+
+The check workflow retains a tested image archive and a record of its archive SHA-256, Docker image ID, Git commit and check-run identity for seven days. Release promotion selects a successful check of the tagged commit and verifies the record, archive, image ID, version and revision label before pushing the image. The release job does not compile source or assemble a replacement image.
+
+Artifact hashes establish which bytes a particular build produced. They do not by themselves establish reproducible builds, trustworthy source or trustworthy build infrastructure. The workflow, GitHub Actions service, runner, artifact storage and registry remain trusted.
+
+The release workflow's run summary links the check run that built and tested the published image.
+
+## Evidence and limits
+
+[The mutation catalog](MUTATIONS.md) separates proof failures, foreign verdict enforcement, source checks and adapter test failures.
+
+The native black-box tests exercise independent models and captured public responses. The SDK integration uses an offline fixture transport and the checked exchange executable. A separate opt-in smoke test exercises the live transport.
+
+The official MCP Python SDK is a test dependency. The runtime adapter uses Python's standard library.
+
+The project makes no general claim about prompt injection resistance, arbitrary MCP implementations, GitHub's truthfulness or how an AI model uses the returned status.
+
+Rattle's [threat model](https://github.com/anthropics/rattle/blob/3237c1496bb7566637d2bacf51c67d8c984d4e56/rattle/docs/THREAT_MODEL.md) documents resource exhaustion, machine assumptions, trusted components and known verification limitations.

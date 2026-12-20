@@ -1,0 +1,14 @@
+**
+!Dockerfile
+!.dockerignore
+!LICENSE
+!NOTICE
+!.local/
+!.local/SHA256SUMS
+!.local/THIRD_PARTY
+!.local/server/
+!.local/server/server.py
+!.local/server/policy.py
+!.local/server/pr-live
+!.local/server/pr-live.verdict.axioms
+!.local/server/pr-render

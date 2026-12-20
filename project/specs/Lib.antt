@@ -1,281 +1,73 @@
 -- SPDX-License-Identifier: Apache-2.0
 --
--- Offline framed projection over Coilson's public tree model.
--- The parser and UTF-8 predicates are imported unchanged.
+-- A planner line and an independently bounded JSON document.
+-- The validated ticket and the exact document belong to one frame.
 
-pub mod Calendar
-
-from Prim.Native.Nat use ℕ, ◌≤◌
-from Rattle.project.specs.Calendar use utc
-from Rattle.coilson.specs.Equal use texts_same
-from Rattle.coilson.specs.Read use AreUtf8, read
-from Rattle.coilson.types use
-    Bool as Truth, Null, Number as Num, Object, String as Str,
-    tree-Json as Json,
-    tree-Json-Object-pair as Member,
-    tree-Json-Object-pair-list as Members,
-    tree-Json-Object-pair-list-back as back,
-    tree-Json-Object-pair-list-cons as add,
-    tree-Json-Object-pair-list-nil as nil,
-    tree-Json-Object-pair-make as entry
-from RattleOwnership.References use RefValue
-from native.Bool use eqb
-from native.List use length
-from std.Bool use Bool, cond, false, true, ◌&&◌, ◌||◌
-from std.List use List, [], ◌++◌, ◌∷◌
+from Prim.Native.Nat use ℕ
+from Rattle.outbound.specs use Frame, prepared
+from Rattle.projection.specs use Bytes, Document, ForNumber
+from Rattle.std.specs.System.Path.Parts use Lacks
+from Rattle.url.specs use Pieces
+from std.List use [], ◌++◌, ◌∷◌
 from std.Logic use ◌⊎◌
 from std.Option use Option, none, some
 from std.Path use ◌≡◌
-from text.TextBytes use bytes
 
-abbrev pub Bytes : Type 0
-Bytes = List ℕ
+abbrev pub header : Bytes → Bytes
+header h = h ++ [ 10 ]
 
-abbrev pub Pair : Type 0
-Pair = Bytes × Json
+abbrev pub frame : Bytes → Bytes → Bytes
+frame h raw = h ++ (10 ∷ raw)
 
-abbrev pub same_text : Bytes → Bytes → Bool
-same_text = texts_same
+-- The prefix cannot contain another LF.
 
--- The complete selector line includes exactly one LF.
+abbrev pub Valid : Bytes → Bytes → Type 0
+Valid h n =
+    Lacks 10 h
+    × (a : Bytes)
+    × (b : Bytes)
+    × Frame (header h) (a, b, n)
 
-abbrev pub header : Bool → Bytes
-header true = bytes "awesome-8\n"
-header false = bytes "rattle-14\n"
+-- Pin the explicit first-LF evidence in the public relation.
+-- This is a structural specification witness.
 
-abbrev pub frame : Bool → Bytes → Bytes
-frame eight raw = header eight ++ raw
-
--- ---- Mathematical decoded-name lookup
-
--- Retain every matching value, preserving multiplicity.
-
-abbrev pub keep : Bool → Json → List Json → List Json
-keep false _ xs = xs
-keep true value xs = value ∷ xs
-
-abbrev pub values : Bytes → List Pair → List Json
-values key [] = []
-values key (p ∷ xs) =
-    keep (same_text p.0 key) p.1 (values key xs)
-
--- Missing and multiple matches both have no unique value.
-
-abbrev pub Search : Type 0
-Search = Bool × Option Json
-
-abbrev pub summary : List Json → Search
-summary [] = (false, none)
-summary [ j ] = (true, some j)
-summary (_ ∷ _ ∷ _) = (true, none)
-
-abbrev pub lookup : Bytes → List Pair → Option Json
-lookup key xs = (summary (values key xs)).1
-
--- ---- Model of the bounded implementation's accumulator
-
-abbrev pub seen : Option (RefValue Json) → Option Json
-seen none = none
-seen (some it) = some it.now
-
-abbrev pub view : (Bool × Option (RefValue Json)) → Search
-view it = (it.0, seen it.1)
-
-abbrev pub update : Bool → Json → Search → Search
-update hit value prior =
-    cond hit (true, cond prior.0 none (some value)) prior
-
-unfoldable pub visit : Bytes → Pair → Search → Search
-visit key item prior =
-    update (same_text item.0 key) item.1 prior
-
--- ---- Fields in canonical role order
-
--- The requested number determines the only permitted spelling.
-
-abbrev pub ticket : Bool → Json → Bool
-ticket eight (Num n) =
-    cond eight
-      (same_text n.text (bytes "8"))
-      (same_text n.text (bytes "14"))
-ticket _ _ = false
-
-abbrev pub state : Json → ℕ
-state (Str s) =
-    cond (same_text s (bytes "open")) 111
-      (cond (same_text s (bytes "closed")) 99 0)
-state _ = 0
-
-abbrev pub merged : Json → ℕ
-merged (Truth b) = cond b 49 48
-merged _ = 0
-
-abbrev pub stamp : Json → ℕ
-stamp Null = 48
-stamp (Str s) = cond (utc s) 49 0
-stamp _ = 0
-
-abbrev pub free : Json → Bool → Bool
-free (Str _) _ = true
-free Null nullable = nullable
-free _ _ = false
-
--- Projection is intentionally independent of PR consistency.
-
-abbrev pub assemble :
-    Bool → Bool → ℕ → ℕ → ℕ → Bool → Bool → Option Bytes
-assemble names number s m a title body =
-    cond (names && number && title && body)
-      (cond (eqb s 0 || eqb m 0 || eqb a 0)
-        none (some [ s, m, a ]))
-      none
-
-unfoldable pub row :
-    Bool → Json → Json → Json → Json → Json → Json → Option Bytes
-row eight a b c d e f =
-    assemble true
-      (ticket eight a)
-      (state b)
-      (merged c)
-      (stamp d)
-      (free e false)
-      (free f true)
-
--- Only six successful unique lookups reach row.
-
-abbrev pub collect :
-    Bool → Option Json → Option Json → Option Json →
-    Option Json → Option Json → Option Json → Option Bytes
-collect _ none _ _ _ _ _ = none
-collect _ (some _) none _ _ _ _ = none
-collect _ (some _) (some _) none _ _ _ = none
-collect _ (some _) (some _) (some _) none _ _ = none
-collect _ (some _) (some _) (some _) (some _) none _ = none
-collect _ (some _) (some _) (some _) (some _) (some _) none = none
-collect eight (some a) (some b) (some c) (some d) (some e) (some f) =
-    row eight a b c d e f
-
-abbrev pub by-name : Bool → List Pair → Option Bytes
-by-name eight xs =
-    collect eight
-      (lookup (bytes "number") xs)
-      (lookup (bytes "state") xs)
-      (lookup (bytes "merged") xs)
-      (lookup (bytes "merged_at") xs)
-      (lookup (bytes "title") xs)
-      (lookup (bytes "body") xs)
-
-abbrev pub checked : Bool → List Pair → Option Bytes
-checked eight xs =
-    cond (eqb (length xs) 6) (by-name eight xs) none
-
--- ---- Coilson's generated recursive object representation
-
-abbrev pub pair : Member → Pair
-pair (entry name value) = (name, value)
-
-abbrev pub pairs : Members → List Pair
-pairs nil = []
-pairs (add p rest) = pair p ∷ pairs rest
-
-unfoldable pub members : Bool → Members → Option Bytes
-members eight xs = checked eight (pairs xs)
-
-abbrev pub fields : Bool → List Pair → Option Bytes
-fields eight xs = members eight (back xs)
-
-abbrev pub as_object : List Pair → Json
-as_object xs = Object (back xs)
-
-abbrev pub tree : Bool → Json → Option Bytes
-tree eight (Object xs) = members eight xs
-tree _ _ = none
-
-abbrev pub mapped : Bool → Option Json → Option Bytes
-mapped _ none = none
-mapped eight (some j) = tree eight j
-
--- Independent bounded document relation, indexed by requested number.
-
-unfoldable pub Document : Bool → Bytes → Bytes → Type 0
-Document eight raw packet =
-    (j : Json)
-    × (length raw ≤ 65536)
-    × (read 128 raw ≡ some j)
-    × AreUtf8 j
-    × (tree eight j ≡ some packet)
-
-unfoldable pub ForNumber : Bool → Bytes → Option Bytes → Type 0
-ForNumber eight raw none =
-    (packet : Bytes) → ¬ (Document eight raw packet)
-ForNumber eight raw (some packet) =
-    Document eight raw packet
-
--- A complete input is exactly one permitted header followed
--- by the very document used in the mathematical parse.
+pub explicit-line-guard : (h n : Bytes)
+    → Valid h n → Lacks 10 h
+explicit-line-guard h n evidence = evidence.0
 
 unfoldable pub Accept : Bytes → Bytes → Type 0
-Accept wire packet =
-    (eight : Bool)
+Accept input packet =
+    (h : Bytes)
+    × (n : Bytes)
     × (raw : Bytes)
-    × (wire ≡ frame eight raw)
-    × Document eight raw packet
+    × Valid h n
+    × (input ≡ frame h raw)
+    × Document n raw packet
 
 unfoldable pub Correct : Bytes → Option Bytes → Type 0
-Correct wire none = (packet : Bytes) → ¬ (Accept wire packet)
-Correct wire (some packet) = Accept wire packet
+Correct input none =
+    (packet : Bytes) → ¬ (Accept input packet)
+Correct input (some packet) =
+    Accept input packet
 
 abbrev pub Exit : ℕ → Bytes → Bytes → Type 0
-Exit status wire output =
-    ((status ≡ 0) × Correct wire (some output))
-    ⊎ ((status ≡ 2) × (output ≡ []) × Correct wire none)
+Exit status input output =
+    ((status ≡ 0) × Correct input (some output))
+    ⊎ ((status ≡ 2) × (output ≡ []) × Correct input none)
 
--- ---- Independent description of the supported profile
+-- ---- Intermediate contracts of the actual executable
 
-abbrev pub body_value : Option Bytes → Json
-body_value none = Null
-body_value (some s) = Str s
+abbrev pub Given :
+    Option (Bytes × Bytes) → Bytes → Option Bytes → Type 0
+Given none _ result = result ≡ none
+Given (some pair) raw result =
+    ForNumber pair.1 raw result
 
-abbrev pub date_value : Bool → Json
-date_value false = Null
-date_value true = Str (bytes "2026-12-19T15:53:25Z")
+abbrev pub Dispatch : Bytes → Bytes → Option Bytes → Type 0
+Dispatch line raw result =
+    Given (prepared line) raw result
 
--- A reference list of the six required decoded members.
--- Permutations of this list describe all supported orders.
-
-abbrev pub Admits : Bool → Json → Type 0
-Admits false moment = moment ≡ Null
-Admits true moment =
-    (text : Bytes) × (moment ≡ Str text) × (utc text ≡ true)
-
-abbrev pub with_stamp :
-    Bool → Bool → Bool → Json → Bytes → Option Bytes → List Pair
-with_stamp eight opened flag moment title body =
-    [
-      (bytes "number", Num (record {
-         text = cond eight (bytes "8") (bytes "14")
-      })),
-      (bytes "state", Str (cond opened (bytes "open") (bytes "closed"))),
-      (bytes "merged", Truth flag),
-      (bytes "merged_at", moment),
-      (bytes "title", Str title),
-      (bytes "body", body_value body)
-    ]
-
--- Preserve the original representatives and their literal witnesses.
-
-abbrev pub canonical :
-    Bool → Bool → Bool → Bool → Bytes → Option Bytes → List Pair
-canonical eight opened flag dated title body =
-    with_stamp eight opened flag (date_value dated) title body
-
-abbrev pub profile :
-    Bool → Bool → Bool → Bool → Bytes → Option Bytes → Json
-profile eight opened flag dated title body =
-    as_object (canonical eight opened flag dated title body)
-
--- Expected packet, defined directly from the three facts.
-
-abbrev pub facts : Bool → Bool → Bool → Bytes
-facts opened flag dated =
-    [ cond opened 111 99, cond flag 49 48, cond dated 49 48 ]
+abbrev pub Route : Pieces → Option Bytes → Type 0
+Route (_, none) result = result ≡ none
+Route (h, some raw) result =
+    Dispatch (header h) raw result

@@ -1,0 +1,130 @@
+-- SPDX-License-Identifier: Apache-2.0
+--
+-- Scanner proofs adapted from martinshane/rattle-https-tls
+-- response/proofs/Lib.antt. Reply decomposition follows
+-- demo/proofs/Lib.antt at 55aeaec520671e8db30a32089fd739899f76eb2f.
+
+from RattleGenerated.Prelude use ThisTarget
+mod proofs {𝓁} ⦃this_target : ThisTarget⦄ where
+
+mod Scanning
+
+from Rattle.core.specs.Lemmas.Auto use auto
+from Rattle.core.specs.Lemmas.Unsafe.Elements use at_bound, is_nil
+from Rattle.core.specs.Lemmas.Traits.CmpLists use nat_eq_is_eqb
+from Rattle.core.specs.Traits.Cmp use list_eq
+from Rattle.core.specs.Sequences.Search use starts_with
+use Rattle.exchange.crate.needs {𝓁} as needs
+from Rattle.exchange.crate.proofs.Scanning use
+    absent, present, empty_eq, same_name_empty
+from Rattle.exchange.specs use
+    Assess, Judge, Outcome, Projected, packet
+from Rattle.projection.specs use ForNumber
+from Rattle.response.specs use
+    Bytes, Reply, cut, contains, pack, reply
+from Rattle.std.specs.Borrow use contents
+from Rattle.std.specs.System.Path.Lemmas use
+    around, lacks_all, lacks_before
+from RattleGenerated.Prelude use
+    Bool, Option, None, Some, drop, take, ℕ, ◌≡◌
+from std.List use reverse-append, reverse-reverse
+from std.Path use ap, subst, sym, ◌∙◌
+
+pub ruleset default_tactic = (auto, empty_eq, is_nil)
+
+pub ruleset scan-right-default_tactic =
+    (auto, is_nil, reverse-append, reverse-reverse)
+
+pub ruleset scan-trim-default_tactic =
+    (auto, reverse-reverse)
+
+pub ruleset scan-same_name-default_tactic =
+    (auto, is_nil, empty_eq, same_name_empty)
+
+-- ---- Slice comparison and prefix recognition
+
+pub scan-same-returns : needs.scan-same-returns-goal
+scan-same-returns it =
+    it.eq.ensures.value
+    ∙ ap (λ (f : ℕ → ℕ → Bool).
+        list_eq f it.args.left.now it.args.right.now)
+        nat_eq_is_eqb
+
+pub scan-prefix-returns : needs.scan-prefix-returns-goal
+scan-prefix-returns it =
+    it.starts_with.ensures.value
+    ∙ ap (λ (f : ℕ → ℕ → Bool).
+        starts_with f it.args.input.now it.args.needle.now)
+        nat_eq_is_eqb
+
+-- ---- Exact first separator
+
+pub scan-cut : needs.scan-cut-needs
+scan-cut = record {
+  returns-in_err-find_byte = λ it.
+      absent it.args.wanted it.args.bytes.now
+        (lacks_all it.args.wanted it.args.bytes.now
+          (rw it.in_err-find_byte.is at it.find_byte.ensures.value));
+
+  split_around-requires = λ it.
+      at_bound it.args.bytes.now _
+        (rw it.in_ok-find_byte.is at it.find_byte.ensures.value).1;
+
+  returns = λ it.
+      let (_, found, lacks) =
+        rw it.in_ok-find_byte.is at it.find_byte.ensures.value in
+      let bs = it.args.bytes.now in
+      let b = it.args.wanted in
+      let i = it.in_ok-find_byte.field-0 in
+      let decomposition = around bs i b found in
+      let hit = present b (take i bs) (drop 1 (drop i bs))
+        (lacks_before b bs i lacks) in
+      rw (it.split_around.ensures.before, it.split_around.ensures.after)
+        (ap (cut b) decomposition ∙ hit.0,
+         ap (contains b) decomposition ∙ hit.1,
+         decomposition);
+}
+
+-- ---- The actual document contract determines the outcome
+
+pub projection-result :
+    (n body : Bytes) (answer : Option Bytes)
+    → ForNumber n body answer
+    → Projected n body (packet answer)
+unfolding ForNumber
+projection-result n body None refused = refused
+projection-result n body (Some p) accepted = accepted
+
+pub payload-returns : needs.payload-returns-goal
+payload-returns known =
+    let n = known.args.requested.now in
+    let body = known.args.body.now in
+    subst (Projected n body)
+      (sym known.packet.ensures.value)
+      (projection-result n body
+        known.document-projected.result
+        known.document-projected.ensures.value)
+
+-- ---- The decoded body and final head come from the same reply
+
+pub read-returns : needs.read-returns-goal
+read-returns known =
+    let p1 =
+      rw known.in-Some.is at known.parse_wire-reply.ensures.value in
+    let p2 = rw known.fields_of-reply.is at p1 in
+    let p3 = rw known.fields_of-reply-head.is at p2 in
+    let h = known.fields_of-reply-head in
+    let n = known.args.requested.now in
+    let body = contents known.fields_of-reply.body in
+    let r : Reply =
+      reply (pack h.status h.reason.now h.headers.now h.framing)
+        body in
+    let judged :
+        Judge n r.head.status r.head.headers r.body
+          known.decide.result =
+      subst
+        (λ xs. Judge n h.status h.headers.now xs known.decide.result)
+        known.as_ref.ensures.value
+        known.decide.ensures.value in
+    subst (λ parsed. Assess n parsed known.decide.result)
+      p3 judged

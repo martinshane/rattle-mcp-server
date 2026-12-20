@@ -1,0 +1,24 @@
+# SPDX-License-Identifier: Apache-2.0
+
+load("@rattle//bazel:rules.bzl", "rattle_binary")
+
+alias(
+    name = "exchange",
+    actual = "//exchange/core:exchange",
+    visibility = ["//visibility:public"],
+)
+
+rattle_binary(
+    name = "offline",
+    proved = True,
+    deps = [
+        ":exchange",
+        "//outbound:outbound",
+        "//projection:projection",
+        "//response:response",
+        "//url:url",
+        "//url/grammar:url_grammar",
+        "@rattle//examples/zlib/cli:cli",
+        "@rattle//library/std",
+    ],
+)

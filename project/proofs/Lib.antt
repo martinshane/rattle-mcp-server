@@ -1,133 +1,68 @@
 -- Copyright 2026 Anthropic PBC
 -- SPDX-License-Identifier: Apache-2.0
 --
--- I/O proof structure adapted from Rattle's zlib CLI.
--- Text comparison lemma follows Coilson's EqualLaws.antt.
+-- I/O proof structure adapted from Rattle's examples/zlib/decompress.
+-- First-delimiter proof follows the local outbound library.
 
 from RattleGenerated.Prelude use ThisTarget
 mod proofs {𝓁} ⦃this_target : ThisTarget⦄ where
 
 mod Guarantee
 mod Profile
-mod Witnesses
 mod Orders
 mod Times
+mod Witnesses
 
-from Prim.Native.Nat use ℕ, ◌<◌, ◌≤◌
-from Rattle.coilson.specs.Equal use texts_same
-from Rattle.coilson.specs.Read use AreUtf8, Gives, read
-from Rattle.coilson.types use Null, tree-Json as Json
-from Rattle.core.specs.Lemmas.Auto use auto, with_elements
-from Rattle.core.specs.Lemmas.Text.Pattern use same_bytes, text_eq-eq
-from Rattle.core.specs.Traits.Cmp use text_eq
+from Rattle.core.specs.Lemmas.Auto use auto
+from Rattle.core.specs.Lemmas.Unsafe.Elements use at_bound
 use Rattle.project.crate.needs {𝓁} as needs
-from Rattle.project.crate.proofs.Orders use
-    lookup-six, other-count, six, visit-rule
-from Rattle.project.crate.proofs.Profile use
-    bad-header, short-wire, via-eight, via-fourteen
-from Rattle.project.specs use
-    Bytes, Document, ForNumber, mapped, row, tree
+from Rattle.project.crate.proofs.Profile use routed
 from Rattle.std.specs.Lemmas.Claims use only_own
-from native.List use length
-from std.Bool use Bool
-from std.List use List, [], ◌∷◌
-from std.Option use Option, none, some
-from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+from Rattle.std.specs.System.Path.Lemmas use
+    around, lacks_all, lacks_before
+from Rattle.url.specs use split
+from Rattle.url_grammar.specs.Grammar use split_iff
+from RattleGenerated.Prelude use None, Some, drop, refl, take
+from std.List use append-nil
+from std.Path use sym
 
 pub ruleset default_tactic = (auto)
 
-pub ruleset calendar-default_tactic = (with_elements)
+pub cut : needs.cut-needs
+cut = record {
+  returns-in_err-find_byte = λ it.
+      let bs = it.args.bytes.now in
+      let b = it.args.wanted in
+      let missing =
+        rw it.in_err-find_byte.is at it.find_byte.ensures.value in
+      (split_iff b bs bs None).1
+        (lacks_all b bs missing, sym (append-nil bs));
 
--- ---- Exact byte equality and framed dispatch
+  split_around-requires = λ it.
+      at_bound it.args.bytes.now _
+        (rw it.in_ok-find_byte.is at it.find_byte.ensures.value).1;
 
-pub equal_bytes-returns : needs.equal_bytes-returns-goal
-equal_bytes-returns known =
-    grind_qf (same_bytes known.args.a.now known.args.b.now)
+  returns = λ it.
+      let (_, found, lacks) =
+        rw it.in_ok-find_byte.is at it.find_byte.ensures.value in
+      let bs = it.args.bytes.now in
+      let b = it.args.wanted in
+      let i = it.in_ok-find_byte.field-0 in
+      let front = take i bs in
+      let tail = drop 1 (drop i bs) in
+      let hit =
+        (split_iff b bs front (Some tail)).1
+          (lacks_before b bs i lacks, around bs i b found) in
+      rw (it.split_around.ensures.before, it.split_around.ensures.after)
+        hit;
+}
 
-pub ruleset answer-default_tactic =
-    (auto, short-wire, bad-header, via-eight, via-fourteen)
-
--- ---- The comparison used by Rattle's &str
-
-pub texts-agree : (a b : Bytes) → text_eq a b ≡ texts_same a b
-texts-agree [] [] = refl
-texts-agree [] (_ ∷ _) = grind
-texts-agree (_ ∷ _) [] = grind
-texts-agree (a ∷ left) (b ∷ right) =
-    grind (text_eq-eq (a ∷ left) (b ∷ right),
-      text_eq-eq left right, texts-agree left right)
-
-pub same_text-returns : needs.same_text-returns-goal
-same_text-returns known =
-    grind_qf (texts-agree known.args.a.now known.args.b.now)
-
--- ---- Bounded decoded-name lookup
-
-pub ruleset visit-default_tactic = (auto, visit-rule)
-
-pub ruleset lookup-default_tactic = (with_elements)
-
-pub lookup-returns : needs.lookup-returns-goal
-lookup-returns known =
-    grind (with_elements,
-      lookup-six known.args.key.now known.args.items.now known.requires)
-
-pub ruleset fields-default_tactic =
-    (auto, six, other-count)
-
-pub row-returns : needs.row-returns-goal
-unfolding row
-row-returns known = grind_qf
-
--- ---- Composition with the reader's actual contract
-
-pub too-large : (eight : Bool) (raw : Bytes)
-    → 65536 < length raw
-    → ForNumber eight raw none
-unfolding ForNumber Document
-too-large eight raw large packet (j, small, parsed, valid, projected) =
-    absurd (omega only (large, small))
-
-pub parsed-answer :
-    (eight : Bool) (raw : Bytes) (j : Json) (out : Option Bytes)
-    → length raw ≤ 65536
-    → read 128 raw ≡ some j
-    → AreUtf8 j
-    → tree eight j ≡ out
-    → ForNumber eight raw out
-unfolding ForNumber Document
-parsed-answer eight raw j none small parsed valid absent = λ packet witness.
-    let found : read 128 raw ≡ some witness.0 = witness.2 in
-    let same : j ≡ witness.0 = cc only (parsed, found) in
-    let impossible : none ≡ some packet =
-      sym absent ∙ ap (tree eight) same ∙ witness.4 in
-    cc only impossible
-parsed-answer eight raw j (some packet) small parsed valid projected =
-    (j, small, parsed, valid, projected)
-
-pub reader-correct :
-    (eight : Bool) (raw : Bytes) (parsed : Option Json)
-    → length raw ≤ 65536
-    → Gives AreUtf8 (read 128 raw) parsed
-    → ForNumber eight raw (mapped eight parsed)
-unfolding ForNumber Document
-reader-correct eight raw none small refused = λ packet witness.
-    refused witness.0 witness.2 witness.3
-reader-correct eight raw (some j) small got =
-    parsed-answer eight raw j (tree eight j) small got.0 got.1 refl
-
-pub ruleset document-default_tactic = (auto, too-large)
-
-pub document-returns : needs.document-returns-goal
-document-returns known =
-    let eight = known.args.eight in
-    let raw = known.args.input.now in
-    let parsed = known.read-parsed.result in
-    let small : length raw ≤ 65536 = omega in
-    subst (ForNumber eight raw) (sym known.convert.ensures.value)
-      (reader-correct eight raw parsed small known.read-parsed.ensures.value)
-
--- ---- Executable I/O history
+pub answer-returns : needs.answer-returns-goal
+answer-returns known =
+    routed known.args.input.now
+      (split 10 known.args.input.now)
+      known.process.result refl
+      known.process.ensures.value
 
 pub main-returns-else-read_input : needs.main-returns-else-read_input-goal
 main-returns-else-read_input known _ ends =

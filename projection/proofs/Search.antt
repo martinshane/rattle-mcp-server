@@ -1,0 +1,104 @@
+-- SPDX-License-Identifier: Apache-2.0
+--
+-- The forward executable traversal agrees with the independent
+-- multiplicity-preserving lookup. No list length assumption is used.
+
+from Rattle.coilson.types use tree-Json as Json
+from Rattle.projection.specs use
+    Bytes, Pair, Search, keep, lookup, same_text, summary,
+    update, values, visit, walk
+from std.Bool use Bool, cond, false, true
+from std.List use List, Permᴰ, [], ◌∷◌
+use std.List.Permᴰ
+from std.Option use none, some
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+
+pub visit-rule : (key : Bytes) (item : Pair) (prior : Search)
+    → visit key item prior
+      ≡ cond (same_text item.0 key)
+          (true, cond prior.0 none (some item.1))
+          prior
+unfolding visit
+visit-rule key item prior = refl
+
+pub duplicate-stays : (hit : Bool) (value : Json)
+    → update hit value (true, none) ≡ (true, none)
+duplicate-stays false value = refl
+duplicate-stays true value = refl
+
+keep-summary : (hit : Bool) (value : Json) (xs : List Json)
+    → summary (keep hit value xs)
+      ≡ update hit value (summary xs)
+keep-summary false value xs = refl
+keep-summary true value [] = refl
+keep-summary true value [ x ] = refl
+keep-summary true value (_ ∷ _ ∷ _) = refl
+
+commute : (x y : Bool) (a b : Json) (prior : Search)
+    → update x a (update y b prior)
+      ≡ update y b (update x a prior)
+commute false false a b prior = refl
+commute false true a b prior = refl
+commute true false a b prior = refl
+commute true true a b prior = refl
+
+-- Move one visit across an arbitrary remaining scan.
+
+push-visit :
+    (key : Bytes) (item : Pair) (xs : List Pair) (prior : Search)
+    → walk key xs (visit key item prior)
+      ≡ visit key item (walk key xs prior)
+unfolding visit
+push-visit key item [] prior = refl
+push-visit key item (p ∷ xs) prior =
+    ap (walk key xs)
+      (commute (same_text p.0 key) (same_text item.0 key)
+        p.1 item.1 prior)
+    ∙ push-visit key item xs (visit key p prior)
+
+pub walk-summary :
+    (key : Bytes) (xs : List Pair)
+    → walk key xs (false, none) ≡ summary (values key xs)
+unfolding visit
+walk-summary key [] = refl
+walk-summary key (p ∷ xs) =
+    push-visit key p xs (false, none)
+    ∙ ap (visit key p) (walk-summary key xs)
+    ∙ sym (keep-summary (same_text p.0 key) p.1 (values key xs))
+
+-- Preserve the stronger rejected-order property too.
+
+abbrev reverse-scan : Bytes → List Pair → Search
+reverse-scan key [] = (false, none)
+reverse-scan key (p ∷ xs) =
+    visit key p (reverse-scan key xs)
+
+reverse-summary : (key : Bytes) (xs : List Pair)
+    → summary (values key xs) ≡ reverse-scan key xs
+unfolding visit
+reverse-summary key [] = refl
+reverse-summary key (p ∷ xs) =
+    keep-summary (same_text p.0 key) p.1 (values key xs)
+    ∙ ap (visit key p) (reverse-summary key xs)
+
+scan-perm : (key : Bytes) {xs ys : List Pair}
+    → Permᴰ xs ys → reverse-scan key xs ≡ reverse-scan key ys
+unfolding visit
+scan-perm key Permᴰ.nil = refl
+scan-perm key (Permᴰ.cons heads tails) =
+    λ i. visit key (heads i) (scan-perm key tails i)
+scan-perm key (Permᴰ.swap {a = a} {b = b} {l = xs} down up) =
+    commute (same_text a.0 key) (same_text b.0 key)
+      a.1 b.1 (reverse-scan key xs)
+    ∙ (λ i. visit key (up i)
+         (visit key (down i) (reverse-scan key xs)))
+scan-perm key (Permᴰ.trans first second) =
+    scan-perm key first ∙ scan-perm key second
+
+pub lookup-perm : (key : Bytes) {xs ys : List Pair}
+    → Permᴰ xs ys → lookup key xs ≡ lookup key ys
+lookup-perm key {xs} {ys} moves =
+    ap (λ (s : Search). s.1)
+      (reverse-summary key xs
+       ∙ scan-perm key moves
+       ∙ sym (reverse-summary key ys))

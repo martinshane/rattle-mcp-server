@@ -1,0 +1,291 @@
+-- SPDX-License-Identifier: Apache-2.0
+--
+-- Consequences of the authorization and receipt specifications.
+-- HTTP framing is checked independently on the returned prefix.
+-- The transport contract supplies no authenticity or closure fact.
+
+from Prim.Native.Nat use ℕ, ◌≤◌
+from Rattle.exchange.specs use
+    Assess, Branch, Bytes, Interpret, Invalid, Judge, Limited,
+    Missing, Outcome, Packet, Projected, Unavailable,
+    bounded, exhausted, failure, forbidden, success
+from Rattle.exchange.specs.Laws use within
+from Rattle.live.specs use
+    Authorized, Contact, Correct, Denied, Evaluated, Exit,
+    Receipt, Received, Refused, Selected, Size, encode
+from Rattle.outbound.specs use
+    Args, Bound, Frame, origin, prepared, wire
+from Rattle.outbound.specs.Grammar use
+    bound, origin-fixed, planned, refusal-exact, refused
+from Rattle.projection.specs use Document
+from Rattle.response.specs use Reply, parse
+from Rattle.url.specs use Parts, pack
+from native.Bool use eqb, eqb-eq-true_iff
+from native.List use length
+from std.Bool use Bool, cond, false, true, true≢false
+from std.List use [], ◌∷◌
+from std.Logic use inl, inr, ◌↔◌
+from std.Option use
+    Option, none, none-ne-some, some, some-injective
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+from text.TextBytes use bytes
+
+-- ---- The exact destination, path and validated planner input
+
+abbrev pub github : Parts
+github =
+    pack (bytes "api.github.com") (bytes "api.github.com")
+      443 (bytes "/") none
+
+pub at-call : (input : Bytes) (u : Parts) (request n : Bytes)
+    → Authorized input u request n
+    → Bound input request n × (u ≡ github)
+at-call input u request n (made, destination) =
+    (bound input request n made,
+     some-injective u github (sym destination ∙ origin-fixed))
+
+pub cannot-authorize-invalid :
+    (input : Bytes) (u : Parts) (request n : Bytes)
+    → ((t : Args) → ¬ (Frame input t))
+    → ¬ (Authorized input u request n)
+cannot-authorize-invalid input u request n invalid allowed =
+    none-ne-some (request, n)
+      (sym (refused input invalid) ∙ allowed.0)
+
+pub refusal-is-exact : (input : Bytes)
+    → Refused input ↔ ((t : Args) → ¬ (Frame input t))
+refusal-is-exact input =
+    (refusal-exact input, refused input)
+
+-- ---- The native encoder satisfies the independent exit relation
+
+pub selected : (input : Bytes) (o : Outcome)
+    → Correct input o
+    → Selected input (encode o).0 (encode o).1
+unfolding Denied
+selected input (Packet p) hit = (refl, hit)
+selected input Invalid hit = inl (refl, hit)
+selected input Missing hit = inr (inl (refl, hit))
+selected input Limited hit = inr (inr (inl (refl, hit)))
+selected input Unavailable hit = inr (inr (inr (refl, hit)))
+
+pub compose : (input : Bytes) (r : Receipt) (o : Outcome)
+    → Contact input r
+    → Evaluated r o
+    → Selected input (encode o).0 (encode o).1
+unfolding Correct
+compose input r o sent judged =
+    selected input o (r, sent, judged)
+
+-- ---- Invalid arguments dominate every possible transport result
+
+pub refused-outcome : (input : Bytes) (o : Outcome)
+    → Refused input
+    → Correct input o
+    → o ≡ Invalid
+unfolding Correct
+refused-outcome input o bad (none, _, decision) = decision
+refused-outcome input o bad (some r, contact, decision) =
+    absurd (none-ne-some (r.0, r.1.now)
+      (sym bad ∙ contact.0))
+
+pub invalid-result : (input : Bytes)
+    → Refused input
+    → Correct input Invalid
+unfolding Correct
+invalid-result input bad = (none, bad, refl)
+
+pub refused-exit : (input out : Bytes) (status : ℕ)
+    → Refused input
+    → Exit status input out
+    → (status ≡ 2) × (out ≡ [])
+unfolding Denied
+refused-exit input out status bad (inl (_, accepted)) =
+    absurd (cc only (refused-outcome input (Packet out) bad accepted))
+refused-exit input out status bad (inr (empty, inl (rc, _))) =
+    (rc, empty)
+refused-exit input out status bad
+    (inr (_, inr (inl (_, hit)))) =
+    absurd (cc only (refused-outcome input Missing bad hit))
+refused-exit input out status bad
+    (inr (_, inr (inr (inl (_, hit))))) =
+    absurd (cc only (refused-outcome input Limited bad hit))
+refused-exit input out status bad
+    (inr (_, inr (inr (inr (_, hit))))) =
+    absurd (cc only (refused-outcome input Unavailable bad hit))
+
+-- ---- Status errors cannot supply a packet or Invalid
+
+abbrev ordinary-error : Outcome → Bool
+ordinary-error Missing = true
+ordinary-error Limited = true
+ordinary-error Unavailable = true
+ordinary-error Invalid = false
+ordinary-error (Packet _) = false
+
+error-cases : (a b c d : Bool)
+    → ordinary-error
+        (cond a Missing
+          (cond b Limited
+            (cond c (forbidden d) Unavailable))) ≡ true
+error-cases true _ _ _ = refl
+error-cases false true _ _ = refl
+error-cases false false false _ = refl
+error-cases false false true true = refl
+error-cases false false true false = refl
+
+failure-error : (code : ℕ) (headers : Bytes)
+    → ordinary-error (failure code headers) ≡ true
+failure-error code headers =
+    error-cases (eqb code 404) (eqb code 429)
+      (eqb code 403) (exhausted headers)
+
+no-invalid-branch :
+    (ok : Bool) (n body : Bytes) (other : Outcome)
+    → ordinary-error other ≡ true
+    → ¬ (Branch ok n body other Invalid)
+no-invalid-branch true n body other error bad = bad
+no-invalid-branch false n body other error bad =
+    true≢false (sym error ∙ ap ordinary-error (sym bad))
+
+no-invalid-reply : (n : Bytes) (r : Option Reply)
+    → ¬ (Assess n r Invalid)
+no-invalid-reply n none hit = cc only hit
+no-invalid-reply n (some r) hit =
+    no-invalid-branch (success r.head.status) n r.body
+      (failure r.head.status r.head.headers)
+      (failure-error r.head.status r.head.headers)
+      hit
+
+pub invalid-only : (input : Bytes)
+    → Correct input Invalid
+    → Refused input
+unfolding Correct
+invalid-only input (none, denied, _) = denied
+invalid-only input (some (request, number, none), _, bad) =
+    absurd (cc only bad)
+invalid-only input (some (request, number, some raw), _, bad) =
+    absurd (no-invalid-reply number.now (bounded raw) bad)
+
+pub invalid-iff : (input : Bytes)
+    → Correct input Invalid
+      ↔ ((t : Args) → ¬ (Frame input t))
+invalid-iff input =
+    ((λ bad. refusal-exact input (invalid-only input bad)),
+     (λ bad. invalid-result input (refused input bad)))
+
+-- ---- A packet requires a successful, completely framed 200
+
+packet-branch :
+    (ok : Bool) (n body p : Bytes) (other : Outcome)
+    → ordinary-error other ≡ true
+    → Branch ok n body other (Packet p)
+    → (ok ≡ true) × Document n body p
+packet-branch true n body p other err hit = (refl, hit)
+packet-branch false n body p other err hit =
+    absurd (true≢false (sym err ∙ ap ordinary-error (sym hit)))
+
+abbrev pub Body : Bytes → Bytes → Bytes → Type 0
+Body n raw p =
+    (r : Reply)
+    × (parse false raw ≡ some r)
+    × (r.head.status ≡ 200)
+    × Document n r.body p
+
+packet-reply :
+    (n raw p : Bytes) (parsed : Option Reply)
+    → parse false raw ≡ parsed
+    → Assess n parsed (Packet p)
+    → Body n raw p
+packet-reply n raw p none _ bad = absurd (cc only bad)
+packet-reply n raw p (some r) parsed hit =
+    let exact =
+      packet-branch (success r.head.status) n r.body p
+        (failure r.head.status r.head.headers)
+        (failure-error r.head.status r.head.headers)
+        hit in
+    (r, parsed,
+     (eqb-eq-true_iff r.head.status 200).0 exact.0,
+     exact.1)
+
+abbrev pub Published : Bytes → Bytes → Type 0
+Published input p =
+    (request : Bytes)
+    × (n : Bytes)
+    × (raw : Bytes)
+    × Bound input request n
+    × (length raw ≤ 1179648)
+    × Body n raw p
+
+pub published : (input p : Bytes)
+    → Correct input (Packet p)
+    → Published input p
+unfolding Correct
+published input p (none, _, bad) =
+    absurd (cc only bad)
+published input p (some (request, number, none), _, bad) =
+    absurd (cc only bad)
+published input p (some (request, number, some raw), contact, judged) =
+    let n = number.now in
+    let small = contact.1 in
+    let parsed : Assess n (parse false raw) (Packet p) =
+      subst (λ reply. Assess n reply (Packet p))
+        (within raw small) judged in
+    (request, n, raw,
+     bound input request n contact.0, small,
+     packet-reply n raw p (parse false raw) refl parsed)
+
+pub published-exit : (input p : Bytes)
+    → Exit 0 input p
+    → Published input p
+unfolding Denied
+published-exit input p (inl (_, hit)) = published input p hit
+published-exit input p (inr (_, inl (rc, _))) =
+    absurd (omega only rc)
+published-exit input p (inr (_, inr (inl (rc, _)))) =
+    absurd (omega only rc)
+published-exit input p (inr (_, inr (inr (inl (rc, _))))) =
+    absurd (omega only rc)
+published-exit input p (inr (_, inr (inr (inr (rc, _))))) =
+    absurd (omega only rc)
+
+-- ---- The same successful receipt determines the interpreter result
+
+pub received-prefix :
+    (request n raw : Bytes) (o : Outcome)
+    → Received n (some raw) o
+    → Interpret n raw o
+received-prefix request n raw o hit = hit
+
+pub failed-transport : (n : Bytes) (o : Outcome)
+    → Received n none o
+    → o ≡ Unavailable
+failed-transport n o hit = hit
+
+-- ---- Independent closed examples for the outbound binding
+
+pub example-eight :
+    prepared (bytes "mikamika06/awesome-rattle/8\n")
+    ≡ some
+      (wire (bytes "mikamika06") (bytes "awesome-rattle") [ 56 ],
+       [ 56 ])
+example-eight = refl
+
+pub example-fourteen :
+    prepared (bytes "anthropics/rattle/14\n")
+    ≡ some
+      (wire (bytes "anthropics") (bytes "rattle") [ 49, 52 ],
+       [ 49, 52 ])
+example-fourteen = refl
+
+pub no-trailing :
+    Refused (bytes "anthropics/rattle/14\nx")
+no-trailing = refl
+
+pub no-crlf :
+    Refused (bytes "anthropics/rattle/14\r\n")
+no-crlf = refl
+
+pub no-zero :
+    Refused (bytes "anthropics/rattle/0\n")
+no-zero = refl

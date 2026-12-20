@@ -1,0 +1,4 @@
+HTTP/1.1 403 Synthetic
+Content-Length: 26
+
+X-RateLimit-Remaining: 0

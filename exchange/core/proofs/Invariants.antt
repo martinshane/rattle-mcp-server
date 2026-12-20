@@ -1,0 +1,45 @@
+-- SPDX-License-Identifier: Apache-2.0
+--
+-- Adapted from martinshane/rattle-https-tls
+-- response/proofs/Invariants.antt at 55aeaec520671e8db30a32089fd739899f76eb2f.
+
+from RattleGenerated.Prelude use ThisTarget
+mod invariants ⦃this_target : ThisTarget⦄ where
+
+from Rattle.exchange.crate.given use
+    scan-left-given, scan-right-given, scan-same_name-given
+from Rattle.exchange.specs use Values
+from Rattle.response.specs use Bytes, left_trim, same_name
+from RattleOwnership.References use RefValue
+from RattleGenerated.Prelude use length, ℕ, ◌≡◌
+from std.List use reverse
+
+abbrev pub scan-left {𝓁} :
+    scan-left-given {𝓁, _}
+scan-left = record {
+  strip = λ now.
+      left_trim now.args.input.now ≡ left_trim now.rest.now;
+  strip-measure = λ now. length now.rest;
+}
+
+abbrev pub scan-right {𝓁} :
+    scan-right-given {𝓁, _}
+scan-right = record {
+  strip = λ now.
+      left_trim (reverse now.args.input.now)
+        ≡ left_trim (reverse now.rest.now);
+  strip-measure = λ now. length now.rest;
+}
+
+abbrev pub scan-same_name {𝓁} :
+    scan-same_name-given {𝓁, _}
+scan-same_name = record {
+  compare = λ now.
+      same_name now.args.left.now now.args.right.now
+        ≡ same_name now.a.now now.b.now;
+  compare-measure = λ now. length now.a;
+}
+
+abbrev pub rate-more-size :
+    ℕ → RefValue Bytes → Values → ℕ
+rate-more-size extra _ _ = extra

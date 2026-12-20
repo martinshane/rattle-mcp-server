@@ -1,0 +1,329 @@
+# SPDX-License-Identifier: Apache-2.0
+# Adapted from martinshane/rattle-https-tls at 55aeaec520671e8db30a32089fd739899f76eb2f.
+
+name: Check Rattle MCP Server
+
+on:
+  push:
+    branches:
+      - "**"
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 300
+
+    env:
+      TOOLCHAIN: ghcr.io/martinshane/rattle-toolchain@sha256:31c9d8ccd5b2340cdeeaab08a767a8aa426a063632bd0c123c2c7d358234e137
+      LOCAL_IMAGE: rattle-mcp-server:checked
+
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+
+      - name: Free runner disk space
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          # The pinned toolchain image (about 6 GB) and the Bazel output
+          # (about 11 GB) exceed the hosted runner's default free space.
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc \
+            /usr/local/.ghcup /opt/hostedtoolcache/CodeQL /usr/share/swift
+          docker image prune --all --force > /dev/null
+          df -h /
+
+      - name: Inspect runner resources
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          test "$(uname -m)" = x86_64
+          grep -qw avx2 /proc/cpuinfo
+
+          command -v shasum
+          command -v jq
+
+          df -h .
+          free -h
+          docker version
+
+      - name: Pull pinned Rattle toolchain
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          docker pull --platform linux/amd64 "$TOOLCHAIN"
+          docker image inspect "$TOOLCHAIN" --format '{{.Id}}'
+
+      - name: Recheck proofs, verdicts, fixtures and adapter tests
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          bash verify.sh --ci
+
+          test -s .local/verified-linux-amd64.tar.gz
+          test -s .local/ARTIFACT_SHA256SUMS
+          test -s .local/SHA256SUMS
+          test -s .local/server/pr-live.verdict.axioms
+
+          (
+            cd .local
+            sha256sum -c ARTIFACT_SHA256SUMS
+          )
+
+          sha256sum .local/verified-linux-amd64.tar.gz
+          df -h .
+
+      - name: Upload verified native programs
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: verified-linux-amd64-${{ github.run_attempt }}
+          path: |
+            .local/verified-linux-amd64.tar.gz
+            .local/ARTIFACT_SHA256SUMS
+            .local/SHA256SUMS
+          include-hidden-files: true
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 7
+
+      - name: Assemble runtime from verified production files
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          docker build \
+            --platform linux/amd64 \
+            --network=none \
+            --build-arg "REVISION=$GITHUB_SHA" \
+            --build-arg VERSION=0.1.0 \
+            --tag "$LOCAL_IMAGE" \
+            .
+
+          test "$(docker image inspect "$LOCAL_IMAGE" \
+            --format '{{.Config.User}}')" = 65532:65532
+
+          test "$(docker image inspect "$LOCAL_IMAGE" \
+            --format '{{.Os}}/{{.Architecture}}')" = linux/amd64
+
+          test "$(docker image inspect "$LOCAL_IMAGE" \
+            --format '{{index .Config.Labels "org.opencontainers.image.revision"}}')" \
+            = "$GITHUB_SHA"
+
+          docker image inspect "$LOCAL_IMAGE" \
+            --format 'Image {{.Id}} size {{.Size}}'
+
+      - name: Exercise packaged image without networking
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          options=(
+            --rm
+            -i
+            --platform=linux/amd64
+            --network=none
+            --read-only
+            --cap-drop=ALL
+            --security-opt=no-new-privileges
+            --pids-limit=32
+            --memory=512m
+          )
+
+          docker run "${options[@]}" --entrypoint python3 \
+            "$LOCAL_IMAGE" -BEs -c '
+          import hashlib
+          from pathlib import Path
+
+          for line in Path("SHA256SUMS").read_text().splitlines():
+              digest, name = line.split("  ", 1)
+              path = Path(name)
+              if hashlib.sha256(path.read_bytes()).hexdigest() != digest:
+                  raise SystemExit(f"Incorrect packaged file: {name}")
+
+          print(Path("SHA256SUMS").read_text(), end="")
+          ' > .local/image-SHA256SUMS
+
+          cmp .local/SHA256SUMS .local/image-SHA256SUMS
+
+          python3 -B - <<'PY'
+          import json
+          import os
+          import subprocess
+
+          image = os.environ["LOCAL_IMAGE"]
+
+          base = [
+              "docker", "run", "--rm", "-i",
+              "--platform=linux/amd64",
+              "--network=none",
+              "--read-only",
+              "--cap-drop=ALL",
+              "--security-opt=no-new-privileges",
+              "--pids-limit=32",
+              "--memory=512m",
+          ]
+
+          def invoke(data, entry=None):
+              args = list(base)
+              if entry:
+                  args.extend(["--entrypoint", entry])
+              args.append(image)
+              return subprocess.run(
+                  args,
+                  input=data,
+                  capture_output=True,
+                  timeout=40,
+                  check=False,
+              )
+
+          for requested, expected in (
+              ("2025-11-25", "2025-11-25"),
+              ("2025-06-18", "2025-06-18"),
+              ("unknown", "2025-11-25"),
+          ):
+              messages = [
+                  {
+                      "jsonrpc": "2.0",
+                      "id": 1,
+                      "method": "initialize",
+                      "params": {
+                          "protocolVersion": requested,
+                          "capabilities": {},
+                          "clientInfo": {"name": "ci", "version": "1"},
+                      },
+                  },
+                  {
+                      "jsonrpc": "2.0",
+                      "method": "notifications/initialized",
+                  },
+                  {"jsonrpc": "2.0", "id": 2, "method": "tools/list"},
+                  {
+                      "jsonrpc": "2.0",
+                      "id": 3,
+                      "method": "tools/call",
+                      "params": {
+                          "name": "pr_status",
+                          "arguments": {
+                              "owner": "x",
+                              "repo": "..",
+                              "number": 8,
+                          },
+                      },
+                  },
+              ]
+
+              data = b"".join(
+                  json.dumps(message).encode("ascii") + b"\n"
+                  for message in messages
+              )
+
+              result = invoke(data)
+
+              if result.returncode or result.stderr:
+                  raise SystemExit(f"Server startup failed: {result.stderr!r}")
+
+              replies = [json.loads(line) for line in result.stdout.splitlines()]
+
+              assert [r["id"] for r in replies] == [1, 2, 3]
+              assert replies[0]["result"]["protocolVersion"] == expected
+              assert replies[0]["result"]["serverInfo"] == {
+                  "name": "rattle-mcp-server", "version": "0.1.0"
+              }
+              assert [t["name"] for t in replies[1]["result"]["tools"]] == [
+                  "pr_status"
+              ]
+              assert replies[2]["result"] == {
+                  "content": [{"type": "text", "text": "invalid_arguments"}],
+                  "isError": True,
+              }
+
+          for packet, label in (
+              (b"o00", "open"),
+              (b"c00", "closed_unmerged"),
+              (b"c11", "merged"),
+          ):
+              run = invoke(packet, "/app/pr-render")
+              expected = json.dumps(
+                  {"content": [{"type": "text", "text": label}], "isError": False},
+                  separators=(",", ":"),
+              ).encode("ascii")
+              assert (run.returncode, run.stdout, run.stderr) == (0, expected, b"")
+
+          bad = invoke(b"owner/repo/0\n", "/app/pr-live")
+          assert (bad.returncode, bad.stdout, bad.stderr) == (2, b"", b"")
+
+          offline = invoke(b"anthropics/rattle/14\n", "/app/pr-live")
+          assert (offline.returncode, offline.stdout, offline.stderr) == (5, b"", b"")
+
+          print("Packaged stdio, renderer and transport failure checks passed.")
+          PY
+
+      - name: Save tested image and identity record
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          mkdir -p .local/runtime-artifact
+
+          image_id=$(docker image inspect "$LOCAL_IMAGE" --format '{{.Id}}')
+          [[ "$image_id" =~ ^sha256:[0-9a-f]{64}$ ]]
+
+          docker save "$LOCAL_IMAGE" |
+            gzip -1 > .local/runtime-artifact/image.tar.gz
+
+          archive_sha=$(sha256sum .local/runtime-artifact/image.tar.gz |
+            cut -d ' ' -f1)
+
+          [[ "$archive_sha" =~ ^[0-9a-f]{64}$ ]]
+
+          jq -n \
+            --arg repository "$GITHUB_REPOSITORY" \
+            --arg commit "$GITHUB_SHA" \
+            --arg run_id "$GITHUB_RUN_ID" \
+            --arg run_attempt "$GITHUB_RUN_ATTEMPT" \
+            --arg image_id "$image_id" \
+            --arg archive_sha256 "$archive_sha" \
+            --arg version "0.1.0" \
+            --arg platform "linux/amd64" \
+            '{
+              repository: $repository,
+              commit: $commit,
+              run_id: $run_id,
+              run_attempt: $run_attempt,
+              image_id: $image_id,
+              archive_sha256: $archive_sha256,
+              version: $version,
+              platform: $platform
+            }' > .local/runtime-artifact/image.json
+
+          cat .local/runtime-artifact/image.json
+
+          {
+            printf '## Tested runtime\n\n'
+            printf 'Commit `%s`\n\n' "$GITHUB_SHA"
+            printf 'Image ID `%s`\n\n' "$image_id"
+            printf 'Archive SHA-256 `%s`\n' "$archive_sha"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload tested runtime image
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: tested-runtime-image-${{ github.run_attempt }}
+          path: |
+            .local/runtime-artifact/image.tar.gz
+            .local/runtime-artifact/image.json
+          include-hidden-files: true
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 7

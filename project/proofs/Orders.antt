@@ -1,519 +1,182 @@
 -- SPDX-License-Identifier: Apache-2.0
 --
--- Permutation derivation patterns follow upstream std.List.Permᴰ
--- and Rattle's core/specs/Lemmas/Unsafe/Elements.antt.
--- ASCII witness construction follows Coilson's TextLaws.antt.
+-- Arbitrary decoded root members. The two lists may differ in
+-- length, order, unrelated fields, nesting and free text.
 
-from Prim.Native.Nat use suc, zero, ℕ, ◌<◌, ◌≤◌
+from Prim.Native.Nat use ℕ, ◌≤◌
 from Rattle.coilson.specs.Read use AreUtf8, read
-from Rattle.coilson.types use
-    Bool as Truth, Null, Number as Num, String as Str,
-    tree-Json as Json,
-    tree-Json-Object-pair-list-back as back
-from Rattle.core.specs.Lemmas.Text.Characters use utf8_of_ascii
-from Rattle.core.specs.Lemmas.Unsafe.Elements use same_or_not
-from Rattle.core.specs.Text.Utf8 use IsUtf8
+from Rattle.coilson.types use tree-Json as Json
 from Rattle.project.crate.proofs.Profile use
-    cross-tree, exact, framed, project-profile, rejection-exact, unframe
-from Rattle.project.specs use
-    Accept, Bytes, Correct, Document, Exit, Pair, Search,
-    as_object, by-name, canonical, checked, collect, facts,
-    fields, frame, keep, lookup, members, pairs, profile,
-    row, same_text, summary, tree, update, values, visit
-from native.Bool use eqb, eqb-eq-false_iff, eqb-eq-true_iff, ltb
-from native.List use get_elem?, get_or, length
-from std.Bool use Bool, cond, false, true, ◌&&◌
-from std.List use List, Permᴰ, [], reverse, ◌++◌, ◌∷◌
-use std.List.Permᴰ
-from std.Logic use inl, inr, ◌≢◌
-from std.Option use Option, none, none-ne-some, some, some-injective
-from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+    exact, rejection-exact, unframe
+from Rattle.project.specs use Correct, Valid, frame
+from Rattle.projection.specs use
+    Bytes, Document, Pair, Profile, as_object, facts,
+    numeral, values
+from Rattle.projection.specs.Calendar use utc
+from Rattle.projection.specs.Laws use
+    Observed, Relevant, bad-time, document-observed,
+    profile-document, relevant-singleton, wrong-spelling
+from Rattle.coilson.types use String as Str
+from native.List use length
+from std.Bool use Bool, false
+from std.List use List, [], ◌∷◌
+from std.Logic use ◌≢◌
+from std.Option use Option, none, some
+from std.Path use sym, ◌∙◌, ◌≡◌
 from text.TextBytes use bytes
 
--- ---- The generated representation preserves members
+-- The theorem covers all eight fact triples, including the five
+-- that the classification kernel refuses.
 
-pairs-back : (xs : List Pair) → pairs (back xs) ≡ xs
-pairs-back [] = refl
-pairs-back ((key, value) ∷ xs) =
-    ap (λ rest. (key, value) ∷ rest) (pairs-back xs)
-
-fields-as : (n : Bool) (xs : List Pair)
-    → fields n xs ≡ checked n xs
-unfolding members
-fields-as n xs = ap (checked n) (pairs-back xs)
-
-pub six : (n : Bool) (xs : List Pair)
-    → length xs ≡ 6
-    → fields n xs ≡ by-name n xs
-six n xs count =
-    fields-as n xs
-    ∙ ap (λ b. cond b (by-name n xs) none)
-        ((eqb-eq-true_iff (length xs) 6).1 count)
-
-pub other-count : (n : Bool) (xs : List Pair)
-    → length xs ≢ 6
-    → fields n xs ≡ none
-other-count n xs count =
-    fields-as n xs
-    ∙ ap (λ b. cond b (by-name n xs) none)
-        ((eqb-eq-false_iff (length xs) 6).1 count)
-
--- ---- Implementation search state and mathematical singleton lookup
-
-pub visit-rule : (key : Bytes) (item : Pair) (prior : Search)
-    → visit key item prior
-      ≡ cond (same_text item.0 key)
-          (true, cond prior.0 none (some item.1))
-          prior
-unfolding visit
-visit-rule key item prior = refl
-
--- A duplicate stays a duplicate, including on every later match.
-
-pub duplicate-stays : (hit : Bool) (value : Json)
-    → update hit value (true, none) ≡ (true, none)
-duplicate-stays false value = refl
-duplicate-stays true value = refl
-
-keep-summary : (hit : Bool) (value : Json) (xs : List Json)
-    → summary (keep hit value xs)
-      ≡ update hit value (summary xs)
-keep-summary false value xs = refl
-keep-summary true value [] = refl
-keep-summary true value [ x ] = refl
-keep-summary true value (_ ∷ _ ∷ _) = refl
-
-abbrev scan : Bytes → List Pair → Search
-scan key [] = (false, none)
-scan key (p ∷ xs) = visit key p (scan key xs)
-
-scan-summary : (key : Bytes) (xs : List Pair)
-    → summary (values key xs) ≡ scan key xs
-unfolding visit
-scan-summary key [] = refl
-scan-summary key (p ∷ xs) =
-    keep-summary (same_text p.0 key) p.1 (values key xs)
-    ∙ ap (visit key p) (scan-summary key xs)
-
--- The six indices used by the native code, with the same traversal order.
-
-pub lookup-six : (key : Bytes) (xs : List Pair)
-    → length xs ≡ 6
-    → lookup key xs ≡
-      (visit key (get_or xs 0 ([], Null))
-        (visit key (get_or xs 1 ([], Null))
-          (visit key (get_or xs 2 ([], Null))
-            (visit key (get_or xs 3 ([], Null))
-              (visit key (get_or xs 4 ([], Null))
-                (visit key (get_or xs 5 ([], Null))
-                  (false, none))))))).1
-lookup-six key [] count = absurd omega
-lookup-six key [ _ ] count = absurd omega
-lookup-six key [ _, _ ] count = absurd omega
-lookup-six key [ _, _, _ ] count = absurd omega
-lookup-six key [ _, _, _, _ ] count = absurd omega
-lookup-six key [ _, _, _, _, _ ] count = absurd omega
-lookup-six key [ a, b, c, d, e, f ] count =
-    ap (λ (s : Search). s.1) (scan-summary key [ a, b, c, d, e, f ])
-lookup-six key (_ ∷ _ ∷ _ ∷ _ ∷ _ ∷ _ ∷ _ ∷ _) count =
-    absurd omega
-
--- ---- Permutation invariance
-
--- Two visits commute. If both match, both orders end in duplicate.
-
-commute : (x y : Bool) (a b : Json) (prior : Search)
-    → update x a (update y b prior)
-      ≡ update y b (update x a prior)
-commute false false a b prior = refl
-commute false true a b prior = refl
-commute true false a b prior = refl
-commute true true a b prior = refl
-
-perm-size : {xs ys : List Pair}
-    → Permᴰ xs ys → length xs ≡ length ys
-perm-size Permᴰ.nil = refl
-perm-size (Permᴰ.cons heads tails) =
-    ap suc (perm-size tails)
-perm-size (Permᴰ.swap down up) = refl
-perm-size (Permᴰ.trans first second) =
-    perm-size first ∙ perm-size second
-
-scan-perm : (key : Bytes) {xs ys : List Pair}
-    → Permᴰ xs ys → scan key xs ≡ scan key ys
-unfolding visit
-scan-perm key Permᴰ.nil = refl
-scan-perm key (Permᴰ.cons heads tails) =
-    λ i. visit key (heads i) (scan-perm key tails i)
-scan-perm key (Permᴰ.swap {a = a} {b = b} {l = xs} down up) =
-    commute (same_text a.0 key) (same_text b.0 key)
-      a.1 b.1 (scan key xs)
-    ∙ (λ i. visit key (up i)
-         (visit key (down i) (scan key xs)))
-scan-perm key (Permᴰ.trans first second) =
-    scan-perm key first ∙ scan-perm key second
-
-pub lookup-perm : (key : Bytes) {xs ys : List Pair}
-    → Permᴰ xs ys → lookup key xs ≡ lookup key ys
-lookup-perm key {xs} {ys} moves =
-    ap (λ (s : Search). s.1)
-      (scan-summary key xs
-       ∙ scan-perm key moves
-       ∙ sym (scan-summary key ys))
-
-by-name-perm : (n : Bool) {xs ys : List Pair}
-    → Permᴰ xs ys → by-name n xs ≡ by-name n ys
-by-name-perm n moves =
-    λ i. collect n
-      (lookup-perm (bytes "number") moves i)
-      (lookup-perm (bytes "state") moves i)
-      (lookup-perm (bytes "merged") moves i)
-      (lookup-perm (bytes "merged_at") moves i)
-      (lookup-perm (bytes "title") moves i)
-      (lookup-perm (bytes "body") moves i)
-
--- Applies to every object, including missing and duplicate members.
-
-pub order-invariant : (n : Bool) {xs ys : List Pair}
-    → Permᴰ xs ys
-    → tree n (as_object xs) ≡ tree n (as_object ys)
-order-invariant n {xs} {ys} moves =
-    fields-as n xs
-    ∙ (λ i. cond (eqb (perm-size moves i) 6)
-         (by-name-perm n moves i) none)
-    ∙ sym (fields-as n ys)
-
--- ---- Necessary conditions for every successful object
-
-abbrev pub Single : Bytes → List Pair → Type 0
-Single key xs = (j : Json) × (values key xs ≡ [ j ])
-
-one-value : (xs : List Json)
-    → (summary xs).1 ≢ none
-    → (j : Json) × (xs ≡ [ j ])
-one-value [] present = absurd (present refl)
-one-value [ j ] present = (j, refl)
-one-value (_ ∷ _ ∷ _) present = absurd (present refl)
-
-all-present :
-    (n : Bool) (a b c d e f : Option Json) (packet : Bytes)
-    → collect n a b c d e f ≡ some packet
-    → (a ≢ none) × (b ≢ none) × (c ≢ none)
-      × (d ≢ none) × (e ≢ none) × (f ≢ none)
-all-present n none b c d e f packet got =
-    absurd (none-ne-some packet got)
-all-present n (some a) none c d e f packet got =
-    absurd (none-ne-some packet got)
-all-present n (some a) (some b) none d e f packet got =
-    absurd (none-ne-some packet got)
-all-present n (some a) (some b) (some c) none e f packet got =
-    absurd (none-ne-some packet got)
-all-present n (some a) (some b) (some c) (some d) none f packet got =
-    absurd (none-ne-some packet got)
-all-present n (some a) (some b) (some c) (some d) (some e) none packet got =
-    absurd (none-ne-some packet got)
-all-present n (some a) (some b) (some c) (some d) (some e) (some f) packet got =
-    (λ bad. none-ne-some a (sym bad),
-     λ bad. none-ne-some b (sym bad),
-     λ bad. none-ne-some c (sym bad),
-     λ bad. none-ne-some d (sym bad),
-     λ bad. none-ne-some e (sym bad),
-     λ bad. none-ne-some f (sym bad))
-
-required-size : (n : Bool) (xs : List Pair) (packet : Bytes)
-    → fields n xs ≡ some packet
-    → length xs ≡ 6
-required-size n xs packet accepted =
-    elim (same_or_not (length xs) 6) [
-      inl right ↦ right
-      | inr wrong ↦
-          absurd (none-ne-some packet
-            (sym (other-count n xs wrong) ∙ accepted))
-    ]
-
-pub exact-keys : (n : Bool) (xs : List Pair) (packet : Bytes)
-    → tree n (as_object xs) ≡ some packet
-    → (length xs ≡ 6)
-      × Single (bytes "number") xs
-      × Single (bytes "state") xs
-      × Single (bytes "merged") xs
-      × Single (bytes "merged_at") xs
-      × Single (bytes "title") xs
-      × Single (bytes "body") xs
-exact-keys n xs packet accepted =
-    let size = required-size n xs packet accepted in
-    let present = all-present n
-      (lookup (bytes "number") xs)
-      (lookup (bytes "state") xs)
-      (lookup (bytes "merged") xs)
-      (lookup (bytes "merged_at") xs)
-      (lookup (bytes "title") xs)
-      (lookup (bytes "body") xs)
-      packet (sym (six n xs size) ∙ accepted) in
-    (size,
-     one-value (values (bytes "number") xs) present.0,
-     one-value (values (bytes "state") xs) present.1,
-     one-value (values (bytes "merged") xs) present.2,
-     one-value (values (bytes "merged_at") xs) present.3,
-     one-value (values (bytes "title") xs) present.4,
-     one-value (values (bytes "body") xs) present.5)
-
--- ---- The independent canonical profile in any order
-
-pub permuted-profile :
-    (n s m a : Bool) (title : Bytes) (body : Option Bytes)
-    (xs : List Pair)
-    → Permᴰ xs (canonical n s m a title body)
-    → tree n (as_object xs) ≡ some (facts s m a)
-permuted-profile n s m a title body xs moves =
-    order-invariant n moves
-    ∙ project-profile n s m a title body
-
-pub permuted-leaves :
-    (n s m a : Bool)
-    (title other : Bytes)
-    (body another : Option Bytes)
-    (xs ys : List Pair)
-    → Permᴰ xs (canonical n s m a title body)
-    → Permᴰ ys (canonical n s m a other another)
-    → tree n (as_object xs) ≡ tree n (as_object ys)
-permuted-leaves n s m a title other body another xs ys left right =
-    permuted-profile n s m a title body xs left
-    ∙ sym (permuted-profile n s m a other another ys right)
-
-pub permuted-raw :
-    (raw : Bytes) (n s m a : Bool)
-    (title : Bytes) (body : Option Bytes)
-    (xs : List Pair)
-    → length raw ≤ 65536
+pub raw-packet :
+    (h n raw : Bytes) (s m a : Bool)
+    (moment : Json) (xs : List Pair) (result : Option Bytes)
+    → Valid h n
+    → length raw ≤ 1048576
     → read 128 raw ≡ some (as_object xs)
     → AreUtf8 (as_object xs)
-    → Permᴰ xs (canonical n s m a title body)
-    → Accept (frame n raw) (facts s m a)
-unfolding Document
-permuted-raw raw n s m a title body xs small parsed fine moves =
-    framed n raw (facts s m a)
-      (as_object xs,
-       small, parsed, fine,
-       permuted-profile n s m a title body xs moves)
+    → Profile n s m a moment xs
+    → Correct (frame h raw) result
+    → result ≡ some (facts s m a)
+raw-packet h n raw s m a moment xs result
+    selected small parsed fine profile actual =
+    exact h n raw (facts s m a) result selected
+      (profile-document n raw s m a moment xs
+        small parsed fine profile)
+      actual
 
--- Both raw encodings and both permutation derivations are independent.
+-- Independently selected valid lines may also differ in owner/repo.
+-- Both must supply precisely the same requested number spelling.
 
-pub raw-independent-orders :
-    (x y : Bytes) (n s m a : Bool)
-    (t u : Bytes) (b c : Option Bytes)
+pub raw-independent-times :
+    (h k n x y : Bytes) (s m a : Bool)
+    (left right : Json)
     (xs ys : List Pair)
     (r q : Option Bytes)
-    → length x ≤ 65536
-    → length y ≤ 65536
+    → Valid h n
+    → Valid k n
+    → length x ≤ 1048576
+    → length y ≤ 1048576
     → read 128 x ≡ some (as_object xs)
     → read 128 y ≡ some (as_object ys)
     → AreUtf8 (as_object xs)
     → AreUtf8 (as_object ys)
-    → Permᴰ xs (canonical n s m a t b)
-    → Permᴰ ys (canonical n s m a u c)
-    → Correct (frame n x) r
-    → Correct (frame n y) q
+    → Profile n s m a left xs
+    → Profile n s m a right ys
+    → Correct (frame h x) r
+    → Correct (frame k y) q
     → r ≡ q
-raw-independent-orders x y n s m a t u b c xs ys r q
-    small-x small-y parsed-x parsed-y fine-x fine-y
-    moves-x moves-y correct-x correct-y =
-    exact (frame n x) (facts s m a) r
-      (permuted-raw x n s m a t b xs
-        small-x parsed-x fine-x moves-x) correct-x
-    ∙ sym (exact (frame n y) (facts s m a) q
-      (permuted-raw y n s m a u c ys
-        small-y parsed-y fine-y moves-y) correct-y)
+raw-independent-times h k n x y s m a left right xs ys r q
+    selected-x selected-y small-x small-y parsed-x parsed-y
+    fine-x fine-y profile-x profile-y actual-x actual-y =
+    raw-packet h n x s m a left xs r
+      selected-x small-x parsed-x fine-x profile-x actual-x
+    ∙ sym (raw-packet k n y s m a right ys q
+      selected-y small-y parsed-y fine-y profile-y actual-y)
 
--- ---- Rejection lifts through the complete raw-input relation
+-- ---- Rejection from a necessary condition of successful projection
 
-pub reject-tree :
-    (raw : Bytes) (requested : Bool) (j : Json)
-    → read 128 raw ≡ some j
-    → tree requested j ≡ none
-    → Correct (frame requested raw) none
-unfolding Correct Document
-reject-tree raw requested j parsed rejected =
+pub reject-observed :
+    (h n raw : Bytes) (xs : List Pair)
+    → Valid h n
+    → read 128 raw ≡ some (as_object xs)
+    → ¬ (Observed n xs)
+    → Correct (frame h raw) none
+unfolding Correct
+reject-observed h n raw xs selected parsed denied =
     λ packet accepted.
-      let doc = unframe requested raw packet accepted in
-      let same : j ≡ doc.0 =
-        some-injective j doc.0 (sym parsed ∙ doc.2) in
-      let impossible : none ≡ some packet =
-        sym rejected ∙ ap (tree requested) same ∙ doc.4 in
-      none-ne-some packet impossible
+      denied (document-observed n raw packet xs parsed
+        (unframe h n raw packet selected accepted))
 
-pub reject-cross-orders :
-    (raw : Bytes) (requested actual s m a : Bool)
-    (title : Bytes) (body : Option Bytes)
-    (xs : List Pair)
+pub missing-or-multiple :
+    (h n raw key : Bytes) (xs : List Pair)
+    → Valid h n
+    → read 128 raw ≡ some (as_object xs)
+    → Relevant key
+    → ((j : Json) → values key xs ≢ [ j ])
+    → Correct (frame h raw) none
+missing-or-multiple h n raw key xs selected parsed relevant bad =
+    reject-observed h n raw xs selected parsed λ obs.
+      let (j, singleton) =
+        relevant-singleton n key xs relevant obs in
+      bad j singleton
+
+-- This assumes only absence at the root. Nested objects, including
+-- nested objects containing the missing key, remain unrestricted.
+
+pub missing-root :
+    (h n raw key : Bytes) (xs : List Pair)
+    → Valid h n
+    → read 128 raw ≡ some (as_object xs)
+    → Relevant key
+    → values key xs ≡ []
+    → Correct (frame h raw) none
+missing-root h n raw key xs selected parsed relevant absent =
+    missing-or-multiple h n raw key xs selected parsed relevant
+      λ j hit. cc only (absent, hit)
+
+pub duplicate-root :
+    (h n raw key : Bytes) (xs : List Pair)
+    (first second : Json) (rest : List Json)
+    → Valid h n
+    → read 128 raw ≡ some (as_object xs)
+    → Relevant key
+    → values key xs ≡ first ∷ second ∷ rest
+    → Correct (frame h raw) none
+duplicate-root h n raw key xs first second rest
+    selected parsed relevant multiple =
+    missing-or-multiple h n raw key xs selected parsed relevant
+      λ j hit. cc only (multiple, hit)
+
+pub wrong-number :
+    (h requested actual raw : Bytes) (xs : List Pair)
+    → Valid h requested
     → requested ≢ actual
     → read 128 raw ≡ some (as_object xs)
-    → Permᴰ xs (canonical actual s m a title body)
-    → Correct (frame requested raw) none
-reject-cross-orders raw requested actual s m a title body xs
-    different parsed moves =
-    reject-tree raw requested (as_object xs) parsed
-      (order-invariant requested moves
-       ∙ cross-tree requested actual s m a title body different)
+    → values (bytes "number") xs ≡ [ numeral actual ]
+    → Correct (frame h raw) none
+wrong-number h requested actual raw xs selected different parsed value =
+    reject-observed h requested raw xs selected parsed
+      (wrong-spelling requested actual xs
+        (λ same. different (sym same)) value)
 
-pub wrong-number-orders :
-    (raw : Bytes) (requested actual s m a : Bool)
-    (title : Bytes) (body : Option Bytes)
+pub wrong-number-exact :
+    (h requested actual raw : Bytes)
     (xs : List Pair) (result : Option Bytes)
+    → Valid h requested
     → requested ≢ actual
     → read 128 raw ≡ some (as_object xs)
-    → Permᴰ xs (canonical actual s m a title body)
-    → Correct (frame requested raw) result
+    → values (bytes "number") xs ≡ [ numeral actual ]
+    → Correct (frame h raw) result
     → result ≡ none
-wrong-number-orders raw requested actual s m a title body xs result
-    different parsed moves correct =
-    rejection-exact (frame requested raw) result
-      (reject-cross-orders raw requested actual s m a title body xs
-        different parsed moves)
+wrong-number-exact h requested actual raw xs result
+    selected different parsed value correct =
+    rejection-exact (frame h raw) result
+      (wrong-number h requested actual raw xs
+        selected different parsed value)
       correct
 
--- ---- Independent literal witnesses
+pub invalid-time-raw :
+    (h n raw text : Bytes) (xs : List Pair)
+    → Valid h n
+    → read 128 raw ≡ some (as_object xs)
+    → utc text ≡ false
+    → values (bytes "merged_at") xs ≡ [ Str text ]
+    → Correct (frame h raw) none
+invalid-time-raw h n raw text xs selected parsed bad value =
+    reject-observed h n raw xs selected parsed
+      (bad-time n text xs bad value)
 
-abbrev ascii : Bytes → Bool
-ascii [] = true
-ascii (c ∷ rest) = ltb c 128 && ascii rest
-
-ascii-at : (xs : Bytes) → ascii xs ≡ true
-    → (i c : ℕ) → get_elem? xs i ≡ some c → c < 128
-ascii-at [] good i c at = absurd (cc only at)
-ascii-at (x ∷ xs) good zero c at =
-    grind only (good, at)
-ascii-at (x ∷ xs) good (suc i) c at =
-    let tail : ascii xs ≡ true = grind only good in
-    ascii-at xs tail i c at
-
-ascii-utf8 : (xs : Bytes) → ascii xs ≡ true → IsUtf8 xs
-ascii-utf8 xs good =
-    utf8_of_ascii xs λ i byte small at.
-      ascii-at xs good i byte at
-
--- Reverse order, with the first character of "number" escaped.
-
-abbrev pub reordered : Bytes
-reordered = bytes "{\"body\":null,\"title\":\"C\",\"merged_at\":null,\"merged\":false,\"state\":\"closed\",\"\\u006eumber\":14}"
-
-abbrev reordered-pairs : List Pair
-reordered-pairs =
-    [
-      (bytes "body", Null),
-      (bytes "title", Str (bytes "C")),
-      (bytes "merged_at", Null),
-      (bytes "merged", Truth false),
-      (bytes "state", Str (bytes "closed")),
-      (bytes "number", Num (record { text = bytes "14" }))
-    ]
-
-pub reordered-parse :
-    read 128 reordered ≡ some (as_object reordered-pairs)
-reordered-parse = refl
-
-pub reordered-moves :
-    Permᴰ reordered-pairs
-      (canonical false false false false (bytes "C") none)
-reordered-moves =
-    Permᴰ.reverse (canonical false false false false (bytes "C") none)
-
-reordered-fine : AreUtf8 (as_object reordered-pairs)
-reordered-fine =
-    ((ascii-utf8 (bytes "body") refl, tt),
-     ((ascii-utf8 (bytes "title") refl,
-       ascii-utf8 (bytes "C") refl),
-      ((ascii-utf8 (bytes "merged_at") refl, tt),
-       ((ascii-utf8 (bytes "merged") refl, tt),
-        ((ascii-utf8 (bytes "state") refl,
-          ascii-utf8 (bytes "closed") refl),
-         ((ascii-utf8 (bytes "number") refl, tt), tt))))))
-
--- Direct reduction independently pins the expected packet.
-
-pub reordered-packet :
-    Accept (bytes "rattle-14\n" ++ reordered) [ 99, 48, 48 ]
-unfolding Document members row
-reordered-packet =
-    framed false reordered [ 99, 48, 48 ]
-      (as_object reordered-pairs,
-       omega,
-       reordered-parse,
-       reordered-fine,
-       refl)
-
--- The same concrete input also instantiates the general theorem.
-
-pub reordered-by-permutation :
-    Accept (bytes "rattle-14\n" ++ reordered) [ 99, 48, 48 ]
-reordered-by-permutation =
-    permuted-raw reordered false false false false
-      (bytes "C") none reordered-pairs
-      omega reordered-parse reordered-fine reordered-moves
-
-pub reordered-exit :
-    Exit 0 (bytes "rattle-14\n" ++ reordered) [ 99, 48, 48 ]
-unfolding Correct
-reordered-exit = inl (refl, reordered-packet)
-
--- Six members. The escaped second title replaces the required body.
-
-abbrev pub duplicate : Bytes
-duplicate = bytes "{\"number\":14,\"state\":\"closed\",\"merged\":false,\"merged_at\":null,\"title\":\"C\",\"\\u0074itle\":\"D\"}"
-
-abbrev duplicate-pairs : List Pair
-duplicate-pairs =
-    [
-      (bytes "number", Num (record { text = bytes "14" })),
-      (bytes "state", Str (bytes "closed")),
-      (bytes "merged", Truth false),
-      (bytes "merged_at", Null),
-      (bytes "title", Str (bytes "C")),
-      (bytes "title", Str (bytes "D"))
-    ]
-
-pub duplicate-parse :
-    read 128 duplicate ≡ some (as_object duplicate-pairs)
-duplicate-parse = refl
-
-pub duplicate-count : length duplicate-pairs ≡ 6
-duplicate-count = refl
-
-pub duplicate-values :
-    values (bytes "title") duplicate-pairs
-      ≡ [ Str (bytes "C"), Str (bytes "D") ]
-duplicate-values = refl
-
-pub duplicate-title :
-    lookup (bytes "title") duplicate-pairs ≡ none
-duplicate-title = refl
-
-pub missing-body :
-    lookup (bytes "body") duplicate-pairs ≡ none
-missing-body = refl
-
-pub duplicate-tree :
-    tree false (as_object duplicate-pairs) ≡ none
-unfolding members row
-duplicate-tree = refl
-
-pub duplicate-rejected :
-    Correct (bytes "rattle-14\n" ++ duplicate) none
-duplicate-rejected =
-    reject-tree duplicate false (as_object duplicate-pairs)
-      duplicate-parse duplicate-tree
-
-pub duplicate-exit :
-    Exit 2 (bytes "rattle-14\n" ++ duplicate) []
-duplicate-exit = inr (refl, refl, duplicate-rejected)
-
--- A seventh unknown member cannot ride alongside all six valid ones.
-
-pub seventh-rejected :
-    tree false
-      (as_object
-        (canonical false false false false (bytes "C") none
-          ++ [ (bytes "extra", Null) ]))
-      ≡ none
-unfolding members
-seventh-rejected = refl
+pub invalid-time-exact :
+    (h n raw text : Bytes) (xs : List Pair)
+    (result : Option Bytes)
+    → Valid h n
+    → read 128 raw ≡ some (as_object xs)
+    → utc text ≡ false
+    → values (bytes "merged_at") xs ≡ [ Str text ]
+    → Correct (frame h raw) result
+    → result ≡ none
+invalid-time-exact h n raw text xs result selected parsed bad value correct =
+    rejection-exact (frame h raw) result
+      (invalid-time-raw h n raw text xs selected parsed bad value)
+      correct

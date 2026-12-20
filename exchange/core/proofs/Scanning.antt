@@ -1,0 +1,37 @@
+-- SPDX-License-Identifier: Apache-2.0
+--
+-- Adapted from martinshane/rattle-https-tls
+-- response/proofs/Scanning.antt at 55aeaec520671e8db30a32089fd739899f76eb2f.
+
+from Rattle.response.specs use
+    Bytes, cut, contains, empty, same_name
+from Rattle.std.specs.System.Path.Parts use Lacks
+from RattleGenerated.Prelude use
+    None, Some, [], eqb, false, length, true, ℕ, refl,
+    ◌++◌, ◌∷◌, ◌≡◌
+
+pub absent : (b : ℕ) (xs : Bytes)
+    → Lacks b xs
+    → (cut b xs ≡ None)
+      × (contains b xs ≡ false)
+absent _ [] _ = (refl, refl)
+absent b (x ∷ xs) h =
+    grind only (h.0, absent b xs h.1)
+
+pub present : (b : ℕ) (xs ys : Bytes)
+    → Lacks b xs
+    → (cut b (xs ++ b ∷ ys) ≡ Some (xs, ys))
+      × (contains b (xs ++ b ∷ ys) ≡ true)
+present b [] ys _ = grind_qf
+present b (x ∷ xs) ys h =
+    grind only (h.0, present b xs ys h.1)
+
+pub empty_eq : (xs : Bytes)
+    → eqb (length xs) 0 ≡ empty xs
+empty_eq [] = refl
+empty_eq (_ ∷ _) = grind_qf
+
+pub same_name_empty : (xs : Bytes)
+    → same_name [] xs ≡ empty xs
+same_name_empty [] = refl
+same_name_empty (_ ∷ _) = refl

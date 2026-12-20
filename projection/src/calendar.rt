@@ -2,7 +2,7 @@
 //
 // Admission of the fixed-width decoded UTC timestamp profile.
 
-ghost { use Rattle.project.specs.Calendar as twin };
+ghost { use Rattle.projection.specs.Calendar as twin };
 
 #[total]
 pub(crate) fn valid(text: &[u8]) -> bool

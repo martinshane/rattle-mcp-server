@@ -7,6 +7,10 @@ rattle_binary(
     proved = True,
     deps = [
         "//coilson:coilson",
+        "//outbound:outbound",
+        "//projection:projection",
+        "//url:url",
+        "//url/grammar:url_grammar",
         "@rattle//examples/zlib/cli:cli",
         "@rattle//library/std",
     ],

@@ -1,4 +1,106 @@
+# Copyright 2026 Anthropic PBC
 # SPDX-License-Identifier: Apache-2.0
+#
+# Foreign toolchain, BearSSL and trust-anchor configuration adapted from
+# martinshane/rattle-https-tls MODULE.bazel at
+# 55aeaec520671e8db30a32089fd739899f76eb2f.
+# That repository credits anthropics/rattle at 3237c149.
+
 module(name = "rattle_mcp")
+
 bazel_dep(name = "rattle")
-local_path_override(module_name = "rattle", path = "../rattle/rattle")
+
+local_path_override(
+    module_name = "rattle",
+    path = "../rattle/rattle",
+)
+
+bazel_dep(name = "rules_cc", version = "0.2.18")
+bazel_dep(name = "rules_rust", version = "0.74.0")
+bazel_dep(name = "bazel_skylib", version = "1.9.0")
+bazel_dep(name = "platforms", version = "1.1.0")
+bazel_dep(name = "rules_shell", version = "0.8.0")
+
+# Rattle links C imports through a generated Rust image.
+# The root module supplies the foreign toolchain configuration.
+
+rust = use_extension("@rules_rust//rust:extensions.bzl", "rust")
+
+rust.toolchain(
+    edition = "2024",
+    extra_exec_rustc_flags = ["-Clink-arg=-fuse-ld=bfd"],
+    extra_rustc_flags = [
+        "-Copt-level=3",
+        "-Clink-arg=-fuse-ld=bfd",
+        "-Clink-arg=-Wl,--build-id=sha1",
+    ],
+    rustfmt_version = "nightly/2026-08-15",
+    sha256s = {
+        "2026-08-15/cargo-nightly-aarch64-unknown-linux-gnu.tar.gz": "645290692749fd9b09ea5c6be3075a30cca5bf3d215d5a970b7296437b1fd429",
+        "2026-08-15/cargo-nightly-x86_64-unknown-linux-gnu.tar.gz": "a00f701da31271c4fd1e1f1beb4a5b1fce24d734a7533cefacb347772ccfcf40",
+        "2026-08-15/clippy-nightly-aarch64-unknown-linux-gnu.tar.gz": "ce51f8595dd5c1d402d186584c2900931103d6e62368f0f8dfa9e2a0df6c815e",
+        "2026-08-15/clippy-nightly-x86_64-unknown-linux-gnu.tar.gz": "6030fa0c01ab0f6eb45d3be500f1568cb7a59e22b4224421200a5768e2a9220d",
+        "2026-08-15/llvm-tools-nightly-aarch64-unknown-linux-gnu.tar.gz": "cf71f7b0439fbc0a305107539e219205ab481f1924984f1d2338d79b095dc7e7",
+        "2026-08-15/llvm-tools-nightly-x86_64-unknown-linux-gnu.tar.gz": "de1ee71ba3231e13685acab396cc74dfed4b7c56f57fc2181b2b072db8e5b66c",
+        "2026-08-15/rust-std-nightly-aarch64-unknown-linux-gnu.tar.gz": "75bb229b7896438603e839d9b186cc341dfb54c4f587ffea94b7d5a63dcdf017",
+        "2026-08-15/rust-std-nightly-x86_64-unknown-linux-gnu.tar.gz": "a35feec0624e680018e80408fd5dede4d434ba871b436cfe7a23dd6c7e36fbd0",
+        "2026-08-15/rustc-nightly-aarch64-unknown-linux-gnu.tar.gz": "f9d1897643a7cf35925aaa13458d0aacf62860f67dadce2d606f2c771ecb5f8f",
+        "2026-08-15/rustc-nightly-x86_64-unknown-linux-gnu.tar.gz": "c55dd47911d44fb0f14f4aafcbfed83489e6bb5ca3849adc9a1a8d6cadb2dca0",
+        "2026-08-15/rustfmt-nightly-aarch64-unknown-linux-gnu.tar.gz": "e46cd8512528e4f30b6488e3f58bf2d77ae171cbcca319e52fe9a13bea09d301",
+        "2026-08-15/rustfmt-nightly-x86_64-unknown-linux-gnu.tar.gz": "1a8b006754f0966fe3c7a7173f5a2ba599bf2886f3cf9110a4faf2c74302aa9f",
+    },
+    urls = ["https://static.rust-lang.org/dist/{}.tar.gz"],
+    versions = ["nightly/2026-08-15"],
+)
+
+use_repo(rust, "rust_toolchains")
+
+register_toolchains(
+    "@rust_toolchains//:all",
+    dev_dependency = True,
+)
+
+http_archive = use_repo_rule(
+    "@bazel_tools//tools/build_defs/repo:http.bzl",
+    "http_archive",
+)
+
+http_file = use_repo_rule(
+    "@bazel_tools//tools/build_defs/repo:http.bzl",
+    "http_file",
+)
+
+http_archive(
+    name = "bearssl",
+    build_file = "@//tls:bearssl.BUILD.bazel",
+    sha256 = "6705bba1714961b41a728dfc5debbe348d2966c117649392f8c8139efc83ff14",
+    strip_prefix = "bearssl-0.6",
+    urls = ["https://bearssl.org/bearssl-0.6.tar.gz"],
+)
+
+http_file(
+    name = "isrg_x1",
+    downloaded_file_path = "isrgrootx1.der",
+    sha256 = "96bcec06264976f37460779acf28c5a7cfe8a3c0aae11a8ffcee05c0bddf08c6",
+    urls = ["https://letsencrypt.org/certs/isrgrootx1.der"],
+)
+
+http_file(
+    name = "isrg_x2",
+    downloaded_file_path = "isrg-root-x2.der",
+    sha256 = "69729b8e15a86efc177a57afb7171dfc64add28c2fca8cf1507e34453ccb1470",
+    urls = ["https://letsencrypt.org/certs/isrg-root-x2.der"],
+)
+
+# The source is PEM. The independently reviewed DER fingerprint is
+# recorded in the pinned HTTPS project's TRUST.md.
+
+http_file(
+    name = "usertrust_ecc",
+    downloaded_file_path = "usertrust-ecc.pem",
+    sha256 = "08fb40ba4144166f6ae80c7ab60be23e97e5083836d45fa85a33a5d0bfec10f8",
+    urls = [
+        "https://raw.githubusercontent.com/NetBSD/src/3cf8a36492e6dcdda09649894e1d0f8c6465579f/external/mpl/mozilla-certdata/share/certs/USERTrust_ECC_Certification_Authority.pem",
+        "https://crt.sh/?d=2841410",
+    ],
+)

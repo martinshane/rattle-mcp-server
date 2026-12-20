@@ -1,0 +1,52 @@
+-- Copyright 2026 Anthropic PBC
+-- SPDX-License-Identifier: Apache-2.0
+--
+-- I/O proofs adapted from examples/zlib/decompress.
+-- Signed arithmetic follows martinshane/rattle-https-tls
+-- tls/proofs/Lib.antt at 55aeaec520671e8db30a32089fd739899f76eb2f.
+
+from RattleGenerated.Prelude use ThisTarget
+mod proofs {𝓁} ⦃this_target : ThisTarget⦄ where
+
+mod Guarantee
+mod Policy
+
+from Rattle.core.specs.Lemmas.Auto use auto
+from Rattle.core.specs.Lemmas.Numbers.Integers.Signed use signed
+use Rattle.live.crate.needs {𝓁} as needs
+from Rattle.live.crate.proofs.Policy use compose
+from Rattle.live.specs use Selected
+from Rattle.outbound.specs.Grammar use origin-fixed
+from Rattle.std.specs.Lemmas.Claims use only_own
+from std.Path use subst, sym
+
+pub ruleset default_tactic = (auto)
+
+-- A successfully prepared input cannot fail to obtain the fixed origin.
+pub ruleset authorize-default_tactic = (auto, origin-fixed)
+
+-- This function contains the signed foreign result and its prefix.
+pub ruleset contact-default_tactic = (signed)
+
+pub choose-returns : needs.choose-returns-goal
+choose-returns known =
+    let input = known.args.input.now in
+    subst (λ pair. Selected input pair.0 pair.1)
+      (sym known.encode.ensures.value)
+      (compose input
+        known.contact-receipt.result
+        known.evaluate-outcome.result
+        known.contact-receipt.ensures.value
+        known.evaluate-outcome.ensures.value)
+
+pub main-returns-else-read_input : needs.main-returns-else-read_input-goal
+main-returns-else-read_input known _ ends =
+    record { plain = tt; io = rw (only_own ends) grind }
+
+pub main-returns-else-packet : needs.main-returns-else-packet-goal
+main-returns-else-packet known _ ends =
+    record { plain = tt; io = rw (only_own ends) grind }
+
+pub main-returns : needs.main-returns-goal
+main-returns known _ ends =
+    record { plain = tt; io = rw (only_own ends) grind }

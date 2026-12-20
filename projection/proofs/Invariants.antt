@@ -1,0 +1,18 @@
+-- SPDX-License-Identifier: Apache-2.0
+--
+-- Remaining-iterator invariant follows the pinned HTTPS
+-- request and JSON document scanners.
+
+from RattleGenerated.Prelude use ThisTarget
+mod invariants ⦃this_target : ThisTarget⦄ where
+
+from Rattle.projection.crate.given use scan-given
+from Rattle.projection.specs use view, walk
+from RattleGenerated.Prelude use false, None, ◌≡◌
+
+abbrev pub scan {𝓁} : scan-given {𝓁, _}
+scan = record {
+  loop-item = λ now.
+      walk now.args.key.now now.args.items.now (false, None)
+        ≡ walk now.args.key.now now.item-iterator (view now.prior);
+}

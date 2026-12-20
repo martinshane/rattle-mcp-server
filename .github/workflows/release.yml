@@ -1,0 +1,347 @@
+# SPDX-License-Identifier: Apache-2.0
+
+name: Publish Rattle MCP Server
+
+on:
+  push:
+    tags:
+      - v0.1.0
+  workflow_dispatch:
+    inputs:
+      check_run_id:
+        description: Successful check.yml run ID for the v0.1.0 commit
+        required: false
+        type: string
+
+permissions:
+  contents: read
+  actions: read
+
+concurrency:
+  group: ghcr-rattle-mcp-server-v0.1.0
+  cancel-in-progress: false
+
+jobs:
+  select:
+    if: >-
+      github.repository == 'martinshane/rattle-mcp-server' &&
+      (github.event_name == 'push' ||
+       github.ref == 'refs/tags/v0.1.0' ||
+       github.ref_name == github.event.repository.default_branch)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+
+    permissions:
+      contents: read
+      actions: read
+
+    outputs:
+      commit: ${{ steps.choose.outputs.commit }}
+      tag_object: ${{ steps.choose.outputs.tag_object }}
+      run_id: ${{ steps.choose.outputs.run_id }}
+      attempt: ${{ steps.choose.outputs.attempt }}
+
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: refs/tags/v0.1.0
+          persist-credentials: false
+          fetch-depth: 0
+
+      - name: Check tagged source and release documentation
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          test "$(git rev-parse HEAD)" = \
+            "$(git rev-parse 'refs/tags/v0.1.0^{commit}')"
+
+          python3 -B scripts/release_check.py
+
+      - name: Select successful check of the tagged commit
+        id: choose
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REQUESTED_RUN: ${{ inputs.check_run_id }}
+        run: |
+          set -euo pipefail
+
+          command -v gh
+          command -v jq
+
+          repo="$GITHUB_REPOSITORY"
+          commit=$(git rev-parse 'refs/tags/v0.1.0^{commit}')
+          tag_object=$(git rev-parse refs/tags/v0.1.0)
+
+          [[ "$commit" =~ ^[0-9a-f]{40}$ ]]
+          [[ "$tag_object" =~ ^[0-9a-f]{40}$ ]]
+
+          if [[ "$GITHUB_EVENT_NAME" == push ]]; then
+            test "$GITHUB_REF" = refs/tags/v0.1.0
+            test "$GITHUB_SHA" = "$commit"
+          fi
+
+          if [[ -n "$REQUESTED_RUN" ]]; then
+            [[ "$REQUESTED_RUN" =~ ^[1-9][0-9]*$ ]] || {
+              echo "The check run ID must be a positive decimal integer." >&2
+              exit 1
+            }
+          fi
+
+          api_tag=$(gh api "repos/$repo/git/ref/tags/v0.1.0" \
+            --jq '.object.sha')
+
+          test "$api_tag" = "$tag_object"
+
+          visibility=$(gh api "repos/$repo" --jq '.visibility')
+          test "$visibility" = public || {
+            echo "The repository must be public before package publication." >&2
+            exit 1
+          }
+
+          workflow_id=$(gh api "repos/$repo/actions/workflows/check.yml" \
+            --jq '.id')
+
+          [[ "$workflow_id" =~ ^[1-9][0-9]*$ ]]
+
+          if [[ -n "$REQUESTED_RUN" ]]; then
+            gh api "repos/$repo/actions/runs/$REQUESTED_RUN" |
+              jq -s '.' > "$RUNNER_TEMP/candidates.json"
+          else
+            gh api --paginate \
+              "repos/$repo/actions/workflows/$workflow_id/runs?head_sha=$commit&status=success&per_page=100" |
+              jq -s '[.[].workflow_runs[]]' \
+                > "$RUNNER_TEMP/candidates.json"
+          fi
+
+          jq \
+            --arg repo "$repo" \
+            --arg commit "$commit" \
+            --arg workflow "$workflow_id" \
+            --arg requested "$REQUESTED_RUN" \
+            '[
+              .[]
+              | select((.workflow_id | tostring) == $workflow)
+              | select(.path == ".github/workflows/check.yml")
+              | select(.repository.full_name == $repo)
+              | select(.head_repository.full_name == $repo)
+              | select(.head_sha == $commit)
+              | select(.event == "push" or .event == "workflow_dispatch")
+              | select(.status == "completed")
+              | select(.conclusion == "success")
+              | select($requested == "" or (.id | tostring) == $requested)
+              | select(.run_attempt >= 1)
+            ] | sort_by(.created_at, .id) | reverse' \
+            "$RUNNER_TEMP/candidates.json" > "$RUNNER_TEMP/eligible.json"
+
+          selected=
+          attempt=
+
+          while read -r run candidate_attempt; do
+            [[ "$run" =~ ^[1-9][0-9]*$ ]]
+            [[ "$candidate_attempt" =~ ^[1-9][0-9]*$ ]]
+
+            name="tested-runtime-image-$candidate_attempt"
+
+            count=$(gh api --paginate \
+              "repos/$repo/actions/runs/$run/artifacts?per_page=100" |
+              jq -s --arg name "$name" \
+                '[.[].artifacts[]
+                  | select(.name == $name and .expired == false)
+                 ] | length')
+
+            if [[ "$count" == 1 ]]; then
+              selected="$run"
+              attempt="$candidate_attempt"
+              break
+            fi
+          done < <(
+            jq -r '.[] | [.id, .run_attempt] | @tsv' \
+              "$RUNNER_TEMP/eligible.json"
+          )
+
+          if [[ -z "$selected" ]]; then
+            echo "No eligible successful check with a retained image for $commit." >&2
+            exit 1
+          fi
+
+          {
+            echo "commit=$commit"
+            echo "tag_object=$tag_object"
+            echo "run_id=$selected"
+            echo "attempt=$attempt"
+          } >> "$GITHUB_OUTPUT"
+
+          {
+            printf '## Selected check\n\n'
+            printf 'Commit `%s`\n\n' "$commit"
+            printf 'Check run [#%s](https://github.com/%s/actions/runs/%s)\n\n' \
+              "$selected" "$repo" "$selected"
+            printf 'Attempt `%s`\n' "$attempt"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+  publish:
+    needs: select
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+
+    permissions:
+      contents: read
+      actions: read
+      packages: write
+
+    env:
+      REPOSITORY: ghcr.io/martinshane/rattle-mcp-server
+      EXPECTED_COMMIT: ${{ needs.select.outputs.commit }}
+      EXPECTED_TAG: ${{ needs.select.outputs.tag_object }}
+      CHECK_RUN: ${{ needs.select.outputs.run_id }}
+      CHECK_ATTEMPT: ${{ needs.select.outputs.attempt }}
+
+    steps:
+      - name: Download tested image from selected run
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: tested-runtime-image-${{ needs.select.outputs.attempt }}
+          path: release
+          repository: ${{ github.repository }}
+          run-id: ${{ needs.select.outputs.run_id }}
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Verify archive, image and revision
+        id: verify
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          test -f release/image.json
+          test -f release/image.tar.gz
+          test ! -L release/image.json
+          test ! -L release/image.tar.gz
+
+          jq -e \
+            --arg repo "$GITHUB_REPOSITORY" \
+            --arg commit "$EXPECTED_COMMIT" \
+            --arg run "$CHECK_RUN" \
+            --arg attempt "$CHECK_ATTEMPT" \
+            '
+              type == "object" and
+              .repository == $repo and
+              .commit == $commit and
+              .run_id == $run and
+              .run_attempt == $attempt and
+              .version == "0.1.0" and
+              .platform == "linux/amd64" and
+              (.image_id | test("^sha256:[0-9a-f]{64}$")) and
+              (.archive_sha256 | test("^[0-9a-f]{64}$"))
+            ' release/image.json >/dev/null
+
+          expected_archive=$(jq -er '.archive_sha256' release/image.json)
+          expected_image=$(jq -er '.image_id' release/image.json)
+
+          [[ "$expected_archive" =~ ^[0-9a-f]{64}$ ]]
+          [[ "$expected_image" =~ ^sha256:[0-9a-f]{64}$ ]]
+
+          printf '%s  %s\n' \
+            "$expected_archive" release/image.tar.gz | sha256sum -c -
+
+          docker load --input release/image.tar.gz
+
+          actual=$(docker image inspect rattle-mcp-server:checked \
+            --format '{{.Id}}')
+
+          test "$actual" = "$expected_image"
+
+          revision=$(docker image inspect "$actual" \
+            --format '{{index .Config.Labels "org.opencontainers.image.revision"}}')
+
+          version=$(docker image inspect "$actual" \
+            --format '{{index .Config.Labels "org.opencontainers.image.version"}}')
+
+          source=$(docker image inspect "$actual" \
+            --format '{{index .Config.Labels "org.opencontainers.image.source"}}')
+
+          test "$revision" = "$EXPECTED_COMMIT"
+          test "$version" = 0.1.0
+          test "$source" = "https://github.com/$GITHUB_REPOSITORY"
+
+          test "$(docker image inspect "$actual" \
+            --format '{{.Os}}/{{.Architecture}}')" = linux/amd64
+
+          test "$(docker image inspect "$actual" \
+            --format '{{.Config.User}}')" = 65532:65532
+
+          docker tag "$actual" "$REPOSITORY:0.1.0"
+          echo "image=$actual" >> "$GITHUB_OUTPUT"
+
+          cat release/image.json
+
+      - name: Confirm tag and check-run identity immediately before publication
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+
+          repo="$GITHUB_REPOSITORY"
+
+          test "$(gh api "repos/$repo" --jq '.visibility')" = public
+
+          test "$(gh api "repos/$repo/git/ref/tags/v0.1.0" \
+            --jq '.object.sha')" = "$EXPECTED_TAG"
+
+          gh api "repos/$repo/actions/runs/$CHECK_RUN" |
+            jq -e \
+              --arg repo "$repo" \
+              --arg commit "$EXPECTED_COMMIT" \
+              --arg attempt "$CHECK_ATTEMPT" \
+              '
+                .repository.full_name == $repo and
+                .head_repository.full_name == $repo and
+                .head_sha == $commit and
+                .path == ".github/workflows/check.yml" and
+                .status == "completed" and
+                .conclusion == "success" and
+                (.event == "push" or .event == "workflow_dispatch") and
+                (.run_attempt | tostring) == $attempt
+              ' >/dev/null
+
+      - name: Publish exact checked image
+        shell: bash
+        env:
+          GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          VERIFIED_IMAGE: ${{ steps.verify.outputs.image }}
+        run: |
+          set -euo pipefail
+
+          image="$REPOSITORY:0.1.0"
+
+          test "$(docker image inspect "$image" \
+            --format '{{.Id}}')" = "$VERIFIED_IMAGE"
+
+          export DOCKER_CONFIG
+          DOCKER_CONFIG=$(mktemp -d)
+          trap 'rm -rf "$DOCKER_CONFIG"' EXIT
+
+          printf '%s' "$GHCR_TOKEN" |
+            docker login ghcr.io --username "$GITHUB_ACTOR" --password-stdin
+
+          docker push "$image" | tee release/push.log
+
+          digest=$(sed -nE \
+            's/^.*digest: (sha256:[0-9a-f]{64}).*$/\1/p' \
+            release/push.log | tail -1)
+
+          [[ "$digest" =~ ^sha256:[0-9a-f]{64}$ ]]
+
+          printf 'Published %s@%s\n' "$REPOSITORY" "$digest"
+
+          {
+            printf '## Published runtime\n\n'
+            printf 'Source commit `%s`\n\n' "$EXPECTED_COMMIT"
+            printf 'Check run [#%s](https://github.com/%s/actions/runs/%s)\n\n' \
+              "$CHECK_RUN" "$GITHUB_REPOSITORY" "$CHECK_RUN"
+            printf 'Tested image ID `%s`\n\n' "$VERIFIED_IMAGE"
+            printf 'Version `%s`\n\n' "$image"
+            printf 'Immutable reference `%s@%s`\n' "$REPOSITORY" "$digest"
+          } >> "$GITHUB_STEP_SUMMARY"

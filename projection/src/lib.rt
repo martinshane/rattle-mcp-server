@@ -1,0 +1,261 @@
+// SPDX-License-Identifier: Apache-2.0
+//
+// Adapted from the local six-field projector.
+// JSON parsing is provided by unmodified Coilson.
+// Borrowed scan structure follows martinshane/rattle-https-tls
+// request/src/fields.rt at 55aeaec520671e8db30a32089fd739899f76eb2f.
+
+//! Project four unique decoded root members from a complete JSON value.
+//! The ticket is the original validated decimal spelling.
+//! Contradictory facts are preserved for the classification kernel.
+
+#![targets("x86_64-linux")]
+
+mod calendar;
+
+use coilson::{Json, read};
+
+ghost { from Rattle.core.specs.Traits.Cmp use text_eq };
+
+#[total]
+pub fn document(requested: &[u8], input: &[u8]) -> Option<[u8; 3]>
+    ensures { specs.ForNumber requested.now input.now result }
+{
+    if input.len() > 1048576 {
+        return None;
+    }
+
+    let parsed = read(input);
+    convert(requested, &parsed)
+}
+
+#[total]
+fn convert(requested: &[u8], parsed: &Option<Json>) -> Option<[u8; 3]>
+    ensures { result ≡ specs.mapped requested.now parsed.now }
+{
+    match parsed {
+        Some(value) => return tree(requested, value),
+        None => return None,
+    }
+}
+
+#[total]
+fn tree(requested: &[u8], value: &Json) -> Option<[u8; 3]>
+    ensures { result ≡ specs.tree requested.now value.now }
+{
+    match value {
+        Json::Object(items) => return fields(requested, items.as_slice()),
+        Json::Null => return None,
+        Json::Bool(_) => return None,
+        Json::Number(_) => return None,
+        Json::String(_) => return None,
+        Json::Array(_) => return None,
+    }
+}
+
+#[total]
+fn fields(requested: &[u8], items: &[(String, Json)]) -> Option<[u8; 3]>
+    ensures { result ≡ specs.fields requested.now items.now }
+{
+    row(
+        requested,
+        lookup("number", items),
+        lookup("state", items),
+        lookup("merged", items),
+        lookup("merged_at", items),
+    )
+}
+
+/// A second match permanently clears the unique value.
+#[total]
+fn visit<'a>(
+    key: &str,
+    item: &'a (String, Json),
+    prior: (bool, Option<&'a Json>),
+) -> (bool, Option<&'a Json>)
+    ensures {
+        specs.view result ≡
+          specs.visit key.now item.now (specs.view prior)
+    }
+{
+    if !same_text(item.0.as_str(), key) {
+        return prior;
+    }
+    if prior.0 {
+        return (true, None);
+    }
+    (true, Some(&item.1))
+}
+
+/// Traverse only the root member list.
+#[total]
+fn scan<'a>(
+    key: &str,
+    items: &'a [(String, Json)],
+) -> (bool, Option<&'a Json>)
+    ensures {
+        specs.view result ≡
+          specs.walk key.now items.now (false, None)
+    }
+{
+    let mut prior = (false, None);
+
+    for item in items {
+        prior = visit(key, item, prior);
+    }
+
+    prior
+}
+
+#[total]
+fn lookup<'a>(
+    key: &str,
+    items: &'a [(String, Json)],
+) -> Option<&'a Json>
+    ensures { specs.seen result ≡ specs.lookup key.now items.now }
+{
+    scan(key, items).1
+}
+
+#[total]
+fn row(
+    requested: &[u8],
+    a: Option<&Json>,
+    b: Option<&Json>,
+    c: Option<&Json>,
+    d: Option<&Json>,
+) -> Option<[u8; 3]>
+    ensures {
+        result ≡ specs.collect requested.now
+          (specs.seen a) (specs.seen b)
+          (specs.seen c) (specs.seen d)
+    }
+{
+    let Some(number) = a else {
+        return None;
+    };
+    let Some(status) = b else {
+        return None;
+    };
+    let Some(flag) = c else {
+        return None;
+    };
+    let Some(date) = d else {
+        return None;
+    };
+
+    assemble(
+        ticket(requested, number),
+        state(status),
+        merged(flag),
+        stamp(date),
+    )
+}
+
+#[total]
+fn same_text(a: &str, b: &str) -> bool
+    ensures { result ≡ specs.same_text a.now b.now }
+{
+    a == b
+}
+
+#[total]
+fn same_bytes(a: &[u8], b: &[u8]) -> bool
+    ensures { result ≡ text_eq a.now b.now }
+{
+    a == b
+}
+
+#[total]
+fn ticket(requested: &[u8], value: &Json) -> bool
+    ensures { result ≡ specs.ticket requested.now value.now }
+{
+    match value {
+        Json::Number(n) => return same_bytes(n.as_str().as_bytes(), requested),
+        Json::Null => return false,
+        Json::Bool(_) => return false,
+        Json::String(_) => return false,
+        Json::Array(_) => return false,
+        Json::Object(_) => return false,
+    }
+}
+
+#[total]
+fn state(value: &Json) -> u8
+    ensures { result ≡ specs.state value.now }
+{
+    match value {
+        Json::String(s) => {
+            if same_text(s.as_str(), "open") {
+                return b'o';
+            }
+            if same_text(s.as_str(), "closed") {
+                return b'c';
+            }
+            return 0;
+        }
+        Json::Null => return 0,
+        Json::Bool(_) => return 0,
+        Json::Number(_) => return 0,
+        Json::Array(_) => return 0,
+        Json::Object(_) => return 0,
+    }
+}
+
+#[total]
+fn merged(value: &Json) -> u8
+    ensures { result ≡ specs.merged value.now }
+{
+    match value {
+        Json::Bool(flag) => {
+            if *flag {
+                return b'1';
+            }
+            return b'0';
+        }
+        Json::Null => return 0,
+        Json::Number(_) => return 0,
+        Json::String(_) => return 0,
+        Json::Array(_) => return 0,
+        Json::Object(_) => return 0,
+    }
+}
+
+#[total]
+fn stamp(value: &Json) -> u8
+    ensures { result ≡ specs.stamp value.now }
+{
+    match value {
+        Json::Null => return b'0',
+        Json::String(s) => {
+            if calendar::valid(s.as_bytes()) {
+                return b'1';
+            }
+            return 0;
+        }
+        Json::Bool(_) => return 0,
+        Json::Number(_) => return 0,
+        Json::Array(_) => return 0,
+        Json::Object(_) => return 0,
+    }
+}
+
+#[total]
+fn assemble(number: bool, s: u8, m: u8, a: u8) -> Option<[u8; 3]>
+    ensures { result ≡ specs.assemble number s m a }
+{
+    if !number {
+        return None;
+    }
+    if a == 0 {
+        return None;
+    }
+    if s == 0 {
+        return None;
+    }
+    if m == 0 {
+        return None;
+    }
+
+    Some([s, m, a])
+}

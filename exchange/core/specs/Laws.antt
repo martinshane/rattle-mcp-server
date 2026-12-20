@@ -1,0 +1,207 @@
+-- SPDX-License-Identifier: Apache-2.0
+--
+-- Public consequences of the interpreter's actual contract.
+
+from Prim.Native.Nat use ℕ, ◌<◌, ◌≤◌
+from Rattle.core.specs.Lemmas.Traits.CmpLists use
+    same_if_list_eq
+from Rattle.exchange.specs use
+    Assess, Branch, Bytes, Interpret, Invalid, Judge, Limited, Missing,
+    Outcome, Packet, Projected, Unavailable, Values,
+    bounded, evidence, exhausted, failure, forbidden, remaining,
+    single, success, unique, values
+from Rattle.projection.specs use Document
+from Rattle.projection.specs.Laws use document-unique
+from Rattle.response.specs use Reply, parse, same
+from Rattle.response.specs.Safety use Safe, parse_safe
+from native.Bool use eqb, eqb-eq-true_iff, leb, leb-eq-true_iff
+from native.List use length
+from std.Bool use Bool, cond, false, true, true≢false
+from std.List use [], ◌∷◌
+from std.Logic use ◌↔◌, ◌≢◌
+from std.Option use Option, none, some
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- ---- The observation made by the 403 policy
+
+abbrev zero-value : Option Bytes → Bool
+zero-value none = false
+zero-value (some x) = same x [ 48 ]
+
+pub observed : (xs : Option Values)
+    → evidence xs ≡ zero-value (unique xs)
+observed none = refl
+observed (some []) = refl
+observed (some [ x ]) = refl
+observed (some (x ∷ y ∷ ys)) = grind_qf
+
+zero-exact : (v : Option Bytes)
+    → (zero-value v ≡ true) ↔ (v ≡ some [ 48 ])
+zero-exact none =
+    ((λ e. absurd (true≢false (sym e))),
+     (λ e. absurd (cc only e)))
+zero-exact (some x) =
+    ((λ e. ap some
+      (same_if_list_eq eqb x [ 48 ] e
+        (λ a b hit. (eqb-eq-true_iff a b).0 hit))),
+     (λ e. ap zero-value e))
+
+pub exhausted-exact : (headers : Bytes)
+    → (exhausted headers ≡ true)
+      ↔ (remaining headers ≡ some [ 48 ])
+exhausted-exact headers =
+    let link = observed (values headers) in
+    ((λ e. (zero-exact (remaining headers)).0 (sym link ∙ e)),
+     (λ e. link ∙ (zero-exact (remaining headers)).1 e))
+
+-- Multiplicity is tested independently of the native singleton test.
+
+pub unique-exact : (xs : Option Values) (v : Bytes)
+    → (unique xs ≡ some v) ↔ (xs ≡ some [ v ])
+unique-exact none v =
+    ((λ e. absurd (cc only e)), (λ e. absurd (cc only e)))
+unique-exact (some []) v =
+    ((λ e. absurd (cc only e)), (λ e. absurd (cc only e)))
+unique-exact (some [ x ]) v =
+    ((λ e. grind only e), (λ e. grind only e))
+unique-exact (some (x ∷ y ∷ ys)) v =
+    ((λ e. absurd (cc only e)), (λ e. absurd (cc only e)))
+
+pub one-zero : (headers : Bytes)
+    → (exhausted headers ≡ true)
+      ↔ (values headers ≡ some [ [ 48 ] ])
+one-zero headers =
+    ((λ hit. (unique-exact (values headers) [ 48 ]).0
+      ((exhausted-exact headers).0 hit)),
+     (λ hit. (exhausted-exact headers).1
+      ((unique-exact (values headers) [ 48 ]).1 hit)))
+
+pub header-independent :
+    (left right : Bytes)
+    → remaining left ≡ remaining right
+    → exhausted left ≡ exhausted right
+header-independent left right same-value =
+    observed (values left)
+    ∙ ap zero-value same-value
+    ∙ sym (observed (values right))
+
+-- ---- Body and unrelated headers cannot influence a framed 403
+
+pub forbidden-independent :
+    (n m left right x y : Bytes) (a b : Outcome)
+    → remaining left ≡ remaining right
+    → Judge n 403 left x a
+    → Judge m 403 right y b
+    → a ≡ b
+forbidden-independent n m left right x y a b same-value first second =
+    first
+    ∙ ap forbidden (header-independent left right same-value)
+    ∙ sym second
+
+forbidden-only : (b : Bool)
+    → (forbidden b ≡ Limited) ↔ (b ≡ true)
+forbidden-only true = ((λ _. refl), (λ _. refl))
+forbidden-only false =
+    ((λ e. absurd (cc only e)),
+     (λ e. absurd (true≢false (sym e))))
+
+pub limited-403 :
+    (n headers body : Bytes)
+    → Judge n 403 headers body Limited
+      ↔ (values headers ≡ some [ [ 48 ] ])
+limited-403 n headers body =
+    ((λ e. (one-zero headers).0
+      ((forbidden-only (exhausted headers)).0 (sym e))),
+     (λ e. sym ((forbidden-only (exhausted headers)).1
+       ((one-zero headers).1 e))))
+
+pub status-404 : (n headers body : Bytes) (o : Outcome)
+    → Judge n 404 headers body o ↔ (o ≡ Missing)
+status-404 n headers body o = ((λ e. e), (λ e. e))
+
+pub status-429 : (n headers body : Bytes) (o : Outcome)
+    → Judge n 429 headers body o ↔ (o ≡ Limited)
+status-429 n headers body o = ((λ e. e), (λ e. e))
+
+pub other-status :
+    (n headers body : Bytes) (code : ℕ) (o : Outcome)
+    → code ≢ 200
+    → code ≢ 403
+    → code ≢ 404
+    → code ≢ 429
+    → Judge n code headers body o
+    → o ≡ Unavailable
+other-status n headers body code o a b c d hit =
+    grind only (a, b, c, d, hit)
+
+-- ---- The exact 200 relation, including refusal
+
+pub packet-200 : (n headers body p : Bytes)
+    → Judge n 200 headers body (Packet p)
+      ↔ Document n body p
+packet-200 n headers body p = ((λ e. e), (λ e. e))
+
+pub unavailable-200 : (n headers body : Bytes)
+    → Judge n 200 headers body Unavailable
+      ↔ ((p : Bytes) → ¬ (Document n body p))
+unavailable-200 n headers body = ((λ e. e), (λ e. e))
+
+pub exact-200 :
+    (n headers body p : Bytes) (o : Outcome)
+    → Document n body p
+    → Judge n 200 headers body o
+    → o ≡ Packet p
+exact-200 n headers body p (Packet q) doc hit =
+    ap Packet (document-unique n body q p hit doc)
+exact-200 n headers body p Unavailable doc denied =
+    absurd (denied p doc)
+exact-200 n headers body p Invalid doc bad = absurd bad
+exact-200 n headers body p Missing doc bad = absurd bad
+exact-200 n headers body p Limited doc bad = absurd bad
+
+-- ---- Framing composition
+
+pub within : (wire : Bytes)
+    → length wire ≤ 1179648
+    → bounded wire ≡ parse false wire
+within wire small =
+    ap (λ b. cond b (parse false wire) none)
+      ((leb-eq-true_iff (length wire) 1179648).1 small)
+
+-- Successful parsing has the independent HTTP decomposition with
+-- authenticated closure disabled, even on the live path.
+
+pub framing-safe : (wire : Bytes) (r : Reply)
+    → length wire ≤ 1179648
+    → bounded wire ≡ some r
+    → Safe false wire r
+framing-safe wire r small accepted =
+    parse_safe false wire r (sym (within wire small) ∙ accepted)
+
+pub too-large : (n wire : Bytes) (o : Outcome)
+    → 1179648 < length wire
+    → Interpret n wire o
+    → o ≡ Unavailable
+too-large n wire o large hit =
+    let no : leb (length wire) 1179648 ≡ false = grind only large in
+    let absent : bounded wire ≡ none =
+      ap (λ b. cond b (parse false wire) none) no in
+    subst (λ r. Assess n r o) absent hit
+
+pub framed : (n wire : Bytes) (r : Reply) (o : Outcome)
+    → length wire ≤ 1179648
+    → parse false wire ≡ some r
+    → Interpret n wire o
+      ↔ Judge n r.head.status r.head.headers r.body o
+framed n wire r o small parsed =
+    let e = within wire small ∙ parsed in
+    ((λ hit. subst (λ p. Assess n p o) e hit),
+     (λ hit. subst (λ p. Assess n p o) (sym e) hit))
+
+pub failed-framing : (n wire : Bytes) (o : Outcome)
+    → bounded wire ≡ none
+    → Interpret n wire o
+      ↔ (o ≡ Unavailable)
+failed-framing n wire o missing =
+    ((λ hit. subst (λ p. Assess n p o) missing hit),
+     (λ hit. subst (λ p. Assess n p o) (sym missing) hit))

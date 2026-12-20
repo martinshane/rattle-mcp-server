@@ -1,0 +1,218 @@
+-- SPDX-License-Identifier: Apache-2.0
+--
+-- Exact interpretation of bounded HTTP application bytes.
+-- Ordinary responses must be independently framed.
+-- The parser receives no authenticated-closure assumption.
+
+pub mod Laws
+
+from Prim.Native.Nat use suc, zero, ℕ
+from Rattle.projection.specs use Document
+pub from Rattle.response.specs use Bytes
+from Rattle.response.specs use
+    Reply, cut, empty, line, parse, same, same_name, trim
+from native.Bool use eqb, leb
+from native.List use length
+from std.Bool use Bool, cond, false, true
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Option use Option, none, some
+from std.Path use refl, ◌≡◌
+from text.TextBytes use bytes
+
+-- ---- Outcome vocabulary
+
+pub data Outcome : Type 0 where
+  Packet : Bytes → Outcome
+  Invalid : Outcome
+  Missing : Outcome
+  Limited : Outcome
+  Unavailable : Outcome
+
+-- ---- All matching values, including duplicate occurrences
+
+abbrev pub Values : Type 0
+Values = List Bytes
+
+abbrev pub add : Bytes → Bytes → Values → Values
+add name value prior =
+    cond (same_name name (bytes "x-ratelimit-remaining"))
+      (prior ++ [ trim value ])
+      prior
+
+abbrev pub collect : ℕ → Bytes → Values → Option Values
+collect zero rest prior =
+    cond (empty rest) (some prior) none
+collect (suc room) rest prior =
+    cond (empty rest)
+      (some prior)
+      (elim (line rest) [
+        none ↦ none
+      | some p ↦
+          elim (cut 58 p.0) [
+            none ↦ none
+          | some field ↦
+              collect room p.1 (add field.0 field.1 prior)
+          ]
+      ])
+
+abbrev pub values : Bytes → Option Values
+values headers = collect 100 headers []
+
+abbrev pub single : Values → Bool
+single [] = false
+single (x ∷ xs) =
+    cond (eqb (length xs) 0) (same x [ 48 ]) false
+
+abbrev pub evidence : Option Values → Bool
+evidence none = false
+evidence (some xs) = single xs
+
+abbrev pub exhausted : Bytes → Bool
+exhausted headers = evidence (values headers)
+
+-- Independent observation of at most one normalized value.
+
+abbrev pub unique : Option Values → Option Bytes
+unique none = none
+unique (some []) = none
+unique (some [ x ]) = some x
+unique (some (_ ∷ _ ∷ _)) = none
+
+abbrev pub remaining : Bytes → Option Bytes
+remaining headers = unique (values headers)
+
+-- ---- Status policy
+
+abbrev pub success : ℕ → Bool
+success code = eqb code 200
+
+abbrev pub forbidden : Bool → Outcome
+forbidden b = cond b Limited Unavailable
+
+abbrev pub failure : ℕ → Bytes → Outcome
+failure code headers =
+    cond (eqb code 404) Missing
+      (cond (eqb code 429) Limited
+        (cond (eqb code 403)
+          (forbidden (exhausted headers))
+          Unavailable))
+
+-- ---- Independent status and header witnesses
+
+pub missing-404 : failure 404 [] ≡ Missing
+missing-404 = refl
+
+pub always-429 : failure 429 [] ≡ Limited
+always-429 = refl
+
+pub bare-403 : failure 403 [] ≡ Unavailable
+bare-403 = refl
+
+pub moved-301 : success 301 ≡ false
+moved-301 = refl
+
+pub moved-error : failure 301 [] ≡ Unavailable
+moved-error = refl
+
+pub exact-zero :
+    failure 403 (bytes "X-RateLimit-Remaining: 0\r\n") ≡ Limited
+exact-zero = refl
+
+pub mixed-ows :
+    failure 403
+      (bytes "Other: 1\r\nx-RATELIMIT-remaining:\t 0 \t\r\n")
+      ≡ Limited
+mixed-ows = refl
+
+pub padded-zero :
+    failure 403 (bytes "X-RateLimit-Remaining: 00\r\n")
+      ≡ Unavailable
+padded-zero = refl
+
+pub comma-zero :
+    failure 403 (bytes "X-RateLimit-Remaining: 0, 1\r\n")
+      ≡ Unavailable
+comma-zero = refl
+
+pub twice-403 :
+    failure 403
+      (bytes "X-RateLimit-Remaining: 0\r\nX-RATELIMIT-REMAINING: 0\r\n")
+      ≡ Unavailable
+twice-403 = refl
+
+-- ---- A 200 body is interpreted using the raw document relation
+
+abbrev pub packet : Option Bytes → Outcome
+packet none = Unavailable
+packet (some p) = Packet p
+
+abbrev pub Projected : Bytes → Bytes → Outcome → Type 0
+Projected n body (Packet p) = Document n body p
+Projected n body Unavailable = (p : Bytes) → ¬ (Document n body p)
+Projected _ _ Invalid = ⊥
+Projected _ _ Missing = ⊥
+Projected _ _ Limited = ⊥
+
+abbrev pub Branch :
+    Bool → Bytes → Bytes → Outcome → Outcome → Type 0
+Branch true n body _ o = Projected n body o
+Branch false _ _ other o = o ≡ other
+
+abbrev pub Judge :
+    Bytes → ℕ → Bytes → Bytes → Outcome → Type 0
+Judge n code headers body o =
+    Branch (success code) n body (failure code headers) o
+
+abbrev pub Assess : Bytes → Option Reply → Outcome → Type 0
+Assess _ none o = o ≡ Unavailable
+Assess n (some r) o =
+    Judge n r.head.status r.head.headers r.body o
+
+-- ---- Independent HTTP framing
+
+abbrev pub self_framed : Bytes → Option Reply
+self_framed wire = parse false wire
+
+abbrev pub bounded : Bytes → Option Reply
+bounded wire =
+    cond (leb (length wire) 1179648) (self_framed wire) none
+
+abbrev pub Interpret : Bytes → Bytes → Outcome → Type 0
+Interpret n wire o = Assess n (bounded wire) o
+
+-- ---- Independent framing controls
+
+-- Both replies contain exactly the same usable PR document.
+-- Only one supplies an independently checkable body boundary.
+
+abbrev control-body : Bytes
+control-body =
+    bytes "{\"number\":8,\"state\":\"open\",\"merged\":false,\"merged_at\":null}"
+
+abbrev close-only : Bytes
+close-only =
+    bytes "HTTP/1.1 200 OK\r\n\r\n" ++ control-body
+
+abbrev fixed-control : Bytes
+fixed-control =
+    bytes "HTTP/1.1 200 OK\r\nContent-Length: 59\r\n\r\n"
+    ++ control-body
+
+abbrev observed-body : Option Reply → Option Bytes
+observed-body none = none
+observed-body (some r) = some r.body
+
+pub control-size : length control-body ≡ 59
+control-size = refl
+
+pub no-close-200 : bounded close-only ≡ none
+no-close-200 = refl
+
+pub fixed-200 :
+    observed-body (bounded fixed-control) ≡ some control-body
+fixed-200 = refl
+
+pub no-close-result : (n : Bytes) (o : Outcome)
+    → Interpret n close-only o
+    → o ≡ Unavailable
+no-close-result n o hit = hit

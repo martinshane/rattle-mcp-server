@@ -1,25 +1,22 @@
 // Copyright 2026 Anthropic PBC
 // SPDX-License-Identifier: Apache-2.0
 //
-// I/O structure adapted from Rattle's examples/zlib/decompress
-// and the local check consumer.
-// JSON parsing is provided by Coilson.
+// I/O structure adapted from Rattle's examples/zlib/decompress.
+// First-delimiter search follows the local outbound library and
+// martinshane/rattle-https-tls url/src/scan.rt.
 
-//! Project one selector-framed offline JSON document into three ASCII bytes.
-//! The six required decoded member names may occur in any order.
-//! No title, body, number or timestamp is written to stdout.
-//! Exit 0 on success, 2 outside the profile, 1 on I/O failure.
-//! The upstream reader buffers stdin before applying the size cap.
+//! Read a validated planner line followed by one raw JSON document.
+//! Write exactly three ASCII fact bytes on success.
+//! Exit 2 without output on invalid input, 1 on I/O failure.
 
 #![targets("x86_64-linux")]
 #![never_panics]
 
-mod calendar;
-
-use coilson::{Json, read};
+use core::slice::words::find_byte;
 
 ghost { from Rattle.cli.specs.Filter use Exits, OnCourse };
 ghost { from Rattle.std.specs.System.Io use Own, all_calls };
+ghost { from Rattle.url.specs use split };
 
 fn main() -> u8
     always io {
@@ -40,309 +37,62 @@ fn main() -> u8
 }
 
 #[total]
+fn split_around(bytes: &[u8], index: usize) -> (&[u8], &[u8])
+    requires { index < length bytes.now }
+    ensures before { result.0.now ≡ take index bytes.now }
+    ensures after { result.1.now ≡ drop 1 (drop index bytes.now) }
+{
+    let (before, rest) = bytes.split_at(index);
+    (before, rest.split_at(1).1)
+}
+
+#[total]
+fn cut(bytes: &[u8], wanted: u8) -> Option<(&[u8], &[u8])>
+    ensures {
+        elim result [
+          | Some it ↦
+              split wanted bytes.now ≡ (it.0.now, Some it.1.now)
+          | None ↦
+              split wanted bytes.now ≡ (bytes.now, None)
+        ]
+    }
+{
+    Some(split_around(bytes, find_byte(wanted, bytes)?))
+}
+
+#[total]
+fn header(prefix: &[u8]) -> Vec<u8>
+    ensures { result ≡ specs.header prefix.now }
+{
+    let mut line = Vec::new();
+    line.extend_from_bytes(prefix);
+    line.push(b'\n');
+    line
+}
+
+#[total]
+fn dispatch(line: &[u8], raw: &[u8]) -> Option<[u8; 3]>
+    ensures { specs.Dispatch line.now raw.now result }
+{
+    let Some((_, number)) = outbound::prepare(line) else {
+        return None;
+    };
+
+    projection::document(number, raw)
+}
+
+#[total]
+fn process(input: &[u8]) -> Option<[u8; 3]>
+    ensures { specs.Route (split 10 input.now) result }
+{
+    let (prefix, raw) = cut(input, b'\n')?;
+    let line = header(prefix);
+    dispatch(&line, raw)
+}
+
+#[total]
 fn answer(input: &[u8]) -> Option<[u8; 3]>
     ensures { specs.Correct input.now result }
 {
-    if input.len() < 10 {
-        return None;
-    }
-
-    let (head, raw) = input.split_at(10);
-
-    if equal_bytes(head, b"awesome-8\n") {
-        return document(true, raw);
-    }
-    if equal_bytes(head, b"rattle-14\n") {
-        return document(false, raw);
-    }
-    None
-}
-
-#[total]
-fn equal_bytes(a: &[u8], b: &[u8]) -> bool
-    ensures { (result ≡ true) ↔ (a.now ≡ b.now) }
-{
-    a == b
-}
-
-#[total]
-fn document(eight: bool, input: &[u8]) -> Option<[u8; 3]>
-    ensures { specs.ForNumber eight input.now result }
-{
-    if input.len() > 65536 {
-        return None;
-    }
-
-    let parsed = read(input);
-    convert(eight, &parsed)
-}
-
-#[total]
-fn convert(eight: bool, parsed: &Option<Json>) -> Option<[u8; 3]>
-    ensures { result ≡ specs.mapped eight parsed.now }
-{
-    match parsed {
-        Some(value) => return tree(eight, value),
-        None => return None,
-    }
-}
-
-#[total]
-fn tree(eight: bool, value: &Json) -> Option<[u8; 3]>
-    ensures { result ≡ specs.tree eight value.now }
-{
-    match value {
-        Json::Object(items) => return fields(eight, items.as_slice()),
-        Json::Null => return None,
-        Json::Bool(_) => return None,
-        Json::Number(_) => return None,
-        Json::String(_) => return None,
-        Json::Array(_) => return None,
-    }
-}
-
-#[total]
-fn fields(eight: bool, items: &[(String, Json)]) -> Option<[u8; 3]>
-    ensures { result ≡ specs.fields eight items.now }
-{
-    if items.len() != 6 {
-        return None;
-    }
-
-    row(
-        eight,
-        lookup("number", items),
-        lookup("state", items),
-        lookup("merged", items),
-        lookup("merged_at", items),
-        lookup("title", items),
-        lookup("body", items),
-    )
-}
-
-/// The Boolean records whether any match has been seen.
-/// A second match permanently clears the unique value.
-#[total]
-fn visit<'a>(
-    key: &str,
-    item: &'a (String, Json),
-    prior: (bool, Option<&'a Json>),
-) -> (bool, Option<&'a Json>)
-    ensures {
-        specs.view result ≡
-          specs.visit key.now item.now (specs.view prior)
-    }
-{
-    if !same_text(item.0.as_str(), key) {
-        return prior;
-    }
-    if prior.0 {
-        return (true, None);
-    }
-    (true, Some(&item.1))
-}
-
-/// Exactly six visits. No allocation or input mutation.
-#[total]
-fn lookup<'a>(
-    key: &str,
-    items: &'a [(String, Json)],
-) -> Option<&'a Json>
-    requires { length items.now ≡ 6 }
-    ensures { specs.seen result ≡ specs.lookup key.now items.now }
-{
-    let f = visit(key, &items[5], (false, None));
-    let e = visit(key, &items[4], f);
-    let d = visit(key, &items[3], e);
-    let c = visit(key, &items[2], d);
-    let b = visit(key, &items[1], c);
-    let a = visit(key, &items[0], b);
-    a.1
-}
-
-#[total]
-fn row(
-    eight: bool,
-    a: Option<&Json>,
-    b: Option<&Json>,
-    c: Option<&Json>,
-    d: Option<&Json>,
-    e: Option<&Json>,
-    f: Option<&Json>,
-) -> Option<[u8; 3]>
-    ensures {
-        result ≡ specs.collect eight
-          (specs.seen a) (specs.seen b) (specs.seen c)
-          (specs.seen d) (specs.seen e) (specs.seen f)
-    }
-{
-    let Some(number) = a else {
-        return None;
-    };
-    let Some(status) = b else {
-        return None;
-    };
-    let Some(flag) = c else {
-        return None;
-    };
-    let Some(date) = d else {
-        return None;
-    };
-    let Some(title) = e else {
-        return None;
-    };
-    let Some(body) = f else {
-        return None;
-    };
-
-    assemble(
-        true,
-        ticket(eight, number),
-        state(status),
-        merged(flag),
-        stamp(date),
-        free(title, false),
-        free(body, true),
-    )
-}
-
-/// Decoded string equality.
-#[total]
-fn same_text(a: &str, b: &str) -> bool
-    ensures { result ≡ specs.same_text a.now b.now }
-{
-    a == b
-}
-
-#[total]
-fn ticket(eight: bool, value: &Json) -> bool
-    ensures { result ≡ specs.ticket eight value.now }
-{
-    match value {
-        Json::Number(n) => {
-            let s = n.as_str();
-            if eight {
-                return same_text(s, "8");
-            }
-            return same_text(s, "14");
-        }
-        Json::Null => return false,
-        Json::Bool(_) => return false,
-        Json::String(_) => return false,
-        Json::Array(_) => return false,
-        Json::Object(_) => return false,
-    }
-}
-
-/// Binary zero is a failure sentinel, outside the packet alphabet.
-#[total]
-fn state(value: &Json) -> u8
-    ensures { result ≡ specs.state value.now }
-{
-    match value {
-        Json::String(s) => {
-            if same_text(s.as_str(), "open") {
-                return b'o';
-            }
-            if same_text(s.as_str(), "closed") {
-                return b'c';
-            }
-            return 0;
-        }
-        Json::Null => return 0,
-        Json::Bool(_) => return 0,
-        Json::Number(_) => return 0,
-        Json::Array(_) => return 0,
-        Json::Object(_) => return 0,
-    }
-}
-
-#[total]
-fn merged(value: &Json) -> u8
-    ensures { result ≡ specs.merged value.now }
-{
-    match value {
-        Json::Bool(flag) => {
-            if *flag {
-                return b'1';
-            }
-            return b'0';
-        }
-        Json::Null => return 0,
-        Json::Number(_) => return 0,
-        Json::String(_) => return 0,
-        Json::Array(_) => return 0,
-        Json::Object(_) => return 0,
-    }
-}
-
-#[total]
-fn stamp(value: &Json) -> u8
-    ensures { result ≡ specs.stamp value.now }
-{
-    match value {
-        Json::Null => return b'0',
-        Json::String(s) => {
-            if calendar::valid(s.as_bytes()) {
-                return b'1';
-            }
-            return 0;
-        }
-        Json::Bool(_) => return 0,
-        Json::Number(_) => return 0,
-        Json::Array(_) => return 0,
-        Json::Object(_) => return 0,
-    }
-}
-
-/// Observe the variant only. Never inspect a string's contents.
-#[total]
-fn free(value: &Json, nullable: bool) -> bool
-    ensures { result ≡ specs.free value.now nullable }
-{
-    match value {
-        Json::String(_) => return true,
-        Json::Null => return nullable,
-        Json::Bool(_) => return false,
-        Json::Number(_) => return false,
-        Json::Array(_) => return false,
-        Json::Object(_) => return false,
-    }
-}
-
-#[total]
-fn assemble(
-    names: bool,
-    number: bool,
-    s: u8,
-    m: u8,
-    a: u8,
-    title: bool,
-    body: bool,
-) -> Option<[u8; 3]>
-    ensures { result ≡ specs.assemble names number s m a title body }
-{
-    if !names {
-        return None;
-    }
-    if !number {
-        return None;
-    }
-    if !title {
-        return None;
-    }
-    if !body {
-        return None;
-    }
-    if s == 0 {
-        return None;
-    }
-    if m == 0 {
-        return None;
-    }
-    if a == 0 {
-        return None;
-    }
-
-    Some([s, m, a])
+    process(input)
 }

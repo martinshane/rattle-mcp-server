@@ -1,0 +1,115 @@
+-- SPDX-License-Identifier: Apache-2.0
+--
+-- Computational proofs adapted from the local project consumer.
+-- Equality follows Coilson and Rattle's byte comparison lemmas.
+
+from RattleGenerated.Prelude use ThisTarget
+mod proofs {𝓁} ⦃this_target : ThisTarget⦄ where
+
+mod Search
+
+from Prim.Native.Nat use ℕ, ◌<◌, ◌≤◌
+from Rattle.coilson.specs.Equal use texts_same
+from Rattle.coilson.specs.Read use AreUtf8, Gives, read
+from Rattle.coilson.types use tree-Json as Json
+from Rattle.core.specs.Lemmas.Auto use auto, with_elements
+from Rattle.core.specs.Lemmas.Text.Pattern use
+    same_bytes as bytes-eq, text_eq-eq
+from Rattle.core.specs.Traits.Cmp use text_eq
+use Rattle.projection.crate.needs {𝓁} as needs
+from Rattle.projection.crate.proofs.Search use
+    visit-rule, walk-summary
+from Rattle.projection.specs use
+    Bytes, Document, ForNumber, Search as Scan, mapped, row, tree
+from Rattle.projection.specs.Laws use fields-as
+from native.List use length
+from std.List use [], ◌∷◌
+from std.Option use Option, none, some
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+pub ruleset default_tactic = (auto)
+
+pub ruleset calendar-default_tactic = (with_elements)
+
+-- ---- Text and byte equality
+
+pub texts-agree : (a b : Bytes) → text_eq a b ≡ texts_same a b
+texts-agree [] [] = refl
+texts-agree [] (_ ∷ _) = grind
+texts-agree (_ ∷ _) [] = grind
+texts-agree (a ∷ left) (b ∷ right) =
+    grind (text_eq-eq (a ∷ left) (b ∷ right),
+      text_eq-eq left right, texts-agree left right)
+
+pub same_text-returns : needs.same_text-returns-goal
+same_text-returns known =
+    grind_qf (texts-agree known.args.a.now known.args.b.now)
+
+pub same_bytes-returns : needs.same_bytes-returns-goal
+same_bytes-returns known =
+    grind_qf (bytes-eq known.args.a.now known.args.b.now,
+      text_eq-eq known.args.a.now known.args.b.now)
+
+-- ---- Arbitrary root-member traversal
+
+pub ruleset visit-default_tactic = (auto, visit-rule)
+
+pub lookup-returns : needs.lookup-returns-goal
+lookup-returns known =
+    ap (λ (s : Scan). s.1)
+      (known.scan.ensures.value
+       ∙ walk-summary known.args.key.now known.args.items.now)
+
+pub ruleset fields-default_tactic = (auto, fields-as)
+
+pub row-returns : needs.row-returns-goal
+unfolding row
+row-returns known = grind_qf
+
+-- ---- Exact bounded Coilson reader composition
+
+pub too-large : (n raw : Bytes)
+    → 1048576 < length raw
+    → ForNumber n raw none
+unfolding ForNumber Document
+too-large n raw large packet (j, small, parsed, valid, projected) =
+    absurd (omega only (large, small))
+
+pub parsed-answer :
+    (n raw : Bytes) (j : Json) (out : Option Bytes)
+    → length raw ≤ 1048576
+    → read 128 raw ≡ some j
+    → AreUtf8 j
+    → tree n j ≡ out
+    → ForNumber n raw out
+unfolding ForNumber Document
+parsed-answer n raw j none small parsed valid absent = λ packet witness.
+    let found : read 128 raw ≡ some witness.0 = witness.2 in
+    let same : j ≡ witness.0 = cc only (parsed, found) in
+    let impossible : none ≡ some packet =
+      sym absent ∙ ap (tree n) same ∙ witness.4 in
+    cc only impossible
+parsed-answer n raw j (some packet) small parsed valid projected =
+    (j, small, parsed, valid, projected)
+
+pub reader-correct :
+    (n raw : Bytes) (parsed : Option Json)
+    → length raw ≤ 1048576
+    → Gives AreUtf8 (read 128 raw) parsed
+    → ForNumber n raw (mapped n parsed)
+unfolding ForNumber Document
+reader-correct n raw none small refused = λ packet witness.
+    refused witness.0 witness.2 witness.3
+reader-correct n raw (some j) small got =
+    parsed-answer n raw j (tree n j) small got.0 got.1 refl
+
+pub ruleset document-default_tactic = (auto, too-large)
+
+pub document-returns : needs.document-returns-goal
+document-returns known =
+    let n = known.args.requested.now in
+    let raw = known.args.input.now in
+    let parsed = known.read-parsed.result in
+    let small : length raw ≤ 1048576 = omega in
+    subst (ForNumber n raw) (sym known.convert.ensures.value)
+      (reader-correct n raw parsed small known.read-parsed.ensures.value)

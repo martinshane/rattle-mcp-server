@@ -1,0 +1,77 @@
+-- Copyright 2026 Anthropic PBC
+-- SPDX-License-Identifier: Apache-2.0
+--
+-- I/O history proofs adapted from examples/zlib/decompress.
+-- First-LF proof follows the generalized projector.
+
+from RattleGenerated.Prelude use ThisTarget
+mod proofs {𝓁} ⦃this_target : ThisTarget⦄ where
+
+mod Guarantee
+mod Policy
+mod Witnesses
+
+from Rattle.core.specs.Lemmas.Auto use auto
+from Rattle.core.specs.Lemmas.Unsafe.Elements use at_bound
+use Rattle.offline.crate.needs {𝓁} as needs
+from Rattle.offline.crate.proofs.Policy use selected
+from Rattle.offline.specs use Selected
+from Rattle.std.specs.Lemmas.Claims use only_own
+from Rattle.std.specs.System.Path.Lemmas use
+    around, lacks_all, lacks_before
+from Rattle.url.specs use split
+from Rattle.url_grammar.specs.Grammar use split_iff
+from RattleGenerated.Prelude use None, Some, drop, take
+from std.List use append-nil
+from std.Path use subst, sym
+
+pub ruleset default_tactic = (auto)
+
+pub cut : needs.cut-needs
+cut = record {
+  returns-in_err-find_byte = λ it.
+      let bs = it.args.bytes.now in
+      let b = it.args.wanted in
+      let missing =
+        rw it.in_err-find_byte.is at it.find_byte.ensures.value in
+      (split_iff b bs bs None).1
+        (lacks_all b bs missing, sym (append-nil bs));
+
+  split_around-requires = λ it.
+      at_bound it.args.bytes.now _
+        (rw it.in_ok-find_byte.is at it.find_byte.ensures.value).1;
+
+  returns = λ it.
+      let (_, found, lacks) =
+        rw it.in_ok-find_byte.is at it.find_byte.ensures.value in
+      let bs = it.args.bytes.now in
+      let b = it.args.wanted in
+      let i = it.in_ok-find_byte.field-0 in
+      let front = take i bs in
+      let tail = drop 1 (drop i bs) in
+      let hit =
+        (split_iff b bs front (Some tail)).1
+          (lacks_before b bs i lacks, around bs i b found) in
+      rw (it.split_around.ensures.before, it.split_around.ensures.after)
+        hit;
+}
+
+pub choose-returns : needs.choose-returns-goal
+choose-returns known =
+    let input = known.args.input.now in
+    subst (λ pair. Selected input pair.0 pair.1)
+      (sym known.encode.ensures.value)
+      (selected input known.process-outcome.result
+        known.process-outcome.ensures.value)
+
+pub main-returns-else-read_input : needs.main-returns-else-read_input-goal
+main-returns-else-read_input known _ ends =
+    record { plain = tt; io = rw (only_own ends) grind }
+
+pub main-returns-else-packet : needs.main-returns-else-packet-goal
+main-returns-else-packet known _ ends =
+    record { plain = tt; io = rw (only_own ends) grind }
+
+pub main-returns : needs.main-returns-goal
+main-returns known _ ends =
+    record { plain = tt; io = rw (only_own ends) grind }

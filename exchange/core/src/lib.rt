@@ -1,0 +1,143 @@
+// SPDX-License-Identifier: Apache-2.0
+//
+// Response decomposition and outcome modeling adapted from
+// martinshane/rattle-https-tls demo/src/lib.rt at
+// 55aeaec520671e8db30a32089fd739899f76eb2f.
+
+//! Interpret bounded HTTP/1.1 application bytes.
+//!
+//! The caller supplies the validated decimal ticket.
+//! Ordinary responses require independently checked HTTP framing.
+//! Transport closure cannot establish an HTTP body boundary here.
+
+#![targets("x86_64-linux")]
+
+mod scan;
+mod rate;
+
+use response::Response;
+use std::marker::Model;
+
+#[derive(Clone, Copy)]
+pub enum Outcome {
+    Packet([u8; 3]),
+    Invalid,
+    Missing,
+    Limited,
+    Unavailable,
+}
+
+impl Model for Outcome {
+    ghost Value = { specs.Outcome };
+    ghost Packet = { specs.Packet };
+    ghost Invalid = { specs.Invalid };
+    ghost Missing = { specs.Missing };
+    ghost Limited = { specs.Limited };
+    ghost Unavailable = { specs.Unavailable };
+}
+
+#[total]
+fn packet(value: Option<[u8; 3]>) -> Outcome
+    ensures { result ≡ specs.packet value }
+{
+    match value {
+        Some(bytes) => Outcome::Packet(bytes),
+        None => Outcome::Unavailable,
+    }
+}
+
+#[total]
+fn payload(requested: &[u8], body: &[u8]) -> Outcome
+    ensures { specs.Projected requested.now body.now result }
+{
+    let projected = projection::document(requested, body);
+    packet(projected)
+}
+
+#[total]
+fn success(code: u16) -> bool
+    ensures { result ≡ specs.success code }
+{
+    code == 200
+}
+
+#[total]
+fn forbidden(exhausted: bool) -> Outcome
+    ensures { result ≡ specs.forbidden exhausted }
+{
+    if exhausted {
+        Outcome::Limited
+    } else {
+        Outcome::Unavailable
+    }
+}
+
+#[total]
+fn failure(code: u16, headers: &[u8]) -> Outcome
+    ensures { result ≡ specs.failure code headers.now }
+{
+    if code == 404 {
+        return Outcome::Missing;
+    }
+    if code == 429 {
+        return Outcome::Limited;
+    }
+    if code == 403 {
+        return forbidden(rate::exhausted(headers));
+    }
+    Outcome::Unavailable
+}
+
+#[total]
+fn decide(
+    requested: &[u8],
+    code: u16,
+    headers: &[u8],
+    body: &[u8],
+) -> Outcome
+    ensures {
+        specs.Judge requested.now code headers.now body.now result
+    }
+{
+    if success(code) {
+        return payload(requested, body);
+    }
+    failure(code, headers)
+}
+
+/// No transport completion flag is supplied to the HTTP policy.
+#[total]
+fn parse_wire(wire: &[u8]) -> Option<Response<'_>>
+    ensures { result ≡ specs.self_framed wire.now }
+{
+    response::parse(wire)
+}
+
+#[total]
+fn read(requested: &[u8], wire: &[u8]) -> Outcome
+    ensures {
+        specs.Assess requested.now (specs.self_framed wire.now) result
+    }
+{
+    let Some(reply) = parse_wire(wire) else {
+        return Outcome::Unavailable;
+    };
+
+    decide(
+        requested,
+        reply.head.status,
+        reply.head.headers,
+        reply.body.as_ref(),
+    )
+}
+
+/// No authentication or network operation is performed here.
+#[total]
+pub fn interpret(requested: &[u8], wire: &[u8]) -> Outcome
+    ensures { specs.Interpret requested.now wire.now result }
+{
+    if wire.len() > 1179648 {
+        return Outcome::Unavailable;
+    }
+    read(requested, wire)
+}

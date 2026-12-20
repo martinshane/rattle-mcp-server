@@ -1,0 +1,80 @@
+-- SPDX-License-Identifier: Apache-2.0
+--
+-- Independent external byte examples. These exercise routing,
+-- HTTP framing, status interpretation and the CLI exit table.
+
+from Rattle.exchange.specs use
+    Bytes, Invalid, Limited, Missing, Packet, Unavailable
+from Rattle.offline.specs use Correct, Denied, Exit, frame
+from std.List use [], ◌++◌
+from std.Logic use inl, inr
+from std.Path use refl, ◌≡◌
+from text.TextBytes use bytes
+
+abbrev h : Bytes
+h = bytes "mikamika06/awesome-rattle/8"
+
+abbrev absent : Bytes
+absent = bytes "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\n\r\n"
+
+abbrev limited : Bytes
+limited =
+    bytes "HTTP/1.1 403 Forbidden\r\nX-RateLimit-Remaining:\t0 \r\nContent-Length: 0\r\n\r\n"
+
+abbrev denied : Bytes
+denied = bytes "HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\n\r\n"
+
+abbrev redirect : Bytes
+redirect =
+    bytes "HTTP/1.1 301 Moved\r\nLocation: /other\r\nContent-Length: 0\r\n\r\n"
+
+abbrev truncated : Bytes
+truncated = bytes "HTTP/1.1 404 Missing\r\nContent-Length: 1\r\n\r\n"
+
+pub real-line-missing :
+    Correct (frame h absent) Missing
+real-line-missing = refl
+
+pub real-line-limited :
+    Correct (frame h limited) Limited
+real-line-limited = refl
+
+pub no-evidence :
+    Correct (frame h denied) Unavailable
+no-evidence = refl
+
+pub no-follow :
+    Correct (frame h redirect) Unavailable
+no-follow = refl
+
+pub framing-first :
+    Correct (frame h truncated) Unavailable
+framing-first = refl
+
+pub invalid-first :
+    Correct (frame (bytes "a/b/08") limited) Invalid
+invalid-first = refl
+
+pub missing-exit :
+    Exit 3 (frame h absent) []
+unfolding Denied
+missing-exit =
+    inr (refl, inr (inl (refl, real-line-missing)))
+
+pub limited-exit :
+    Exit 4 (frame h limited) []
+unfolding Denied
+limited-exit =
+    inr (refl, inr (inr (inl (refl, real-line-limited))))
+
+pub denied-exit :
+    Exit 5 (frame h denied) []
+unfolding Denied
+denied-exit =
+    inr (refl, inr (inr (inr (refl, no-evidence))))
+
+pub invalid-exit :
+    Exit 2 (frame (bytes "a/b/08") limited) []
+unfolding Denied
+invalid-exit =
+    inr (refl, inl (refl, invalid-first))

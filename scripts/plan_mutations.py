@@ -325,28 +325,18 @@ def invoke(program, data):
 
 
 def cross():
-    # The existing projector still uses its original selector framing.
-    # This checks the two common examples across separately built CLIs.
+    # Both programs consume exactly the same validated planner line.
+    # The projector additionally receives the unchanged JSON body.
     container_only()
     planner = verified_executable("plan")
     projector = verified_executable("project")
 
     cases = (
-        (
-            b"mikamika06",
-            b"awesome-rattle",
-            b"8",
-            b"awesome-8\n",
-        ),
-        (
-            b"anthropics",
-            b"rattle",
-            b"14",
-            b"rattle-14\n",
-        ),
+        (b"mikamika06", b"awesome-rattle", b"8"),
+        (b"anthropics", b"rattle", b"14"),
     )
 
-    for owner, repo, number, legacy in cases:
+    for owner, repo, number in cases:
         selector = owner + b"/" + repo + b"/" + number + b"\n"
         rc, wire = invoke(planner, selector)
         line, separator, rest = wire.partition(b"\r\n")
@@ -368,17 +358,17 @@ def cross():
                 + b',"state":"closed","merged":false,'
                 + b'"merged_at":null,"title":"","body":null}'
             )
-            observed = invoke(projector, legacy + raw)
+            observed = invoke(projector, selector + raw)
             wanted = (0, b"c00") if candidate == number else (2, b"")
             if observed != wanted:
                 raise RuntimeError(
-                    f"wrong projector binding for {legacy!r}, {candidate!r}"
+                    f"wrong projector binding for {selector!r}, {candidate!r}"
                 )
 
             if invoke(planner, selector + raw) != (2, b""):
                 raise RuntimeError("planner accepted an appended document")
 
-    print(json.dumps({"legacy_cross_check": "passed", "selectors": 2}))
+    print(json.dumps({"planner_projector_cross_check": "passed", "lines": 2}))
 
 
 if __name__ == "__main__":

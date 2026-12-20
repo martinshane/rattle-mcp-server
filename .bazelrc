@@ -2,3 +2,8 @@ build --incompatible_strict_action_env
 build --sandbox_default_allow_network=false
 build:recheck --define=checked=off
 test --test_output=errors
+
+# The root module registers only the pinned Rust nightly (MODULE.bazel), as
+# upstream Rattle and rattle-https-tls do. Every build selects it, because the
+# prover's own targets resolve a Rust toolchain too, not only foreign code.
+build --@rules_rust//rust/toolchain/channel=nightly

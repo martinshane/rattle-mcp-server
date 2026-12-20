@@ -1,0 +1,120 @@
+-- SPDX-License-Identifier: Apache-2.0
+--
+-- The entire planner line is validated before the response is used.
+-- The line terminator is the first LF of the external input.
+
+from Prim.Native.Nat use ℕ
+from Rattle.exchange.specs use
+    Bytes, Interpret, Invalid, Limited, Missing,
+    Outcome, Packet, Unavailable
+from Rattle.outbound.specs use Frame, prepared
+from Rattle.std.specs.System.Path.Parts use Lacks
+from Rattle.url.specs use Pieces, split
+from std.List use [], ◌++◌, ◌∷◌
+from std.Logic use ◌⊎◌
+from std.Option use Option, none, some
+from std.Path use refl, ◌≡◌
+from text.TextBytes use bytes
+
+-- ---- Planner framing
+
+abbrev pub header : Bytes → Bytes
+header h = h ++ [ 10 ]
+
+abbrev pub frame : Bytes → Bytes → Bytes
+frame h wire = h ++ (10 ∷ wire)
+
+abbrev pub Valid : Bytes → Bytes → Type 0
+Valid h n =
+    Lacks 10 h
+    × (a : Bytes)
+    × (b : Bytes)
+    × Frame (header h) (a, b, n)
+
+abbrev pub ticket : Option (Bytes × Bytes) → Option Bytes
+ticket none = none
+ticket (some p) = some p.1
+
+-- Independent examples pin the ticket passed to the interpreter.
+
+pub ticket-eight :
+    ticket (prepared (bytes "mikamika06/awesome-rattle/8\n"))
+      ≡ some [ 56 ]
+ticket-eight = refl
+
+pub ticket-fourteen :
+    ticket (prepared (bytes "anthropics/rattle/14\n"))
+      ≡ some [ 49, 52 ]
+ticket-fourteen = refl
+
+pub padded-ticket :
+    ticket (prepared (bytes "anthropics/rattle/014\n"))
+      ≡ none
+padded-ticket = refl
+
+abbrev pub Given : Option Bytes → Bytes → Outcome → Type 0
+Given none _ o = o ≡ Invalid
+Given (some n) wire o = Interpret n wire o
+
+abbrev pub Dispatch : Bytes → Bytes → Outcome → Type 0
+Dispatch line wire =
+    Given (ticket (prepared line)) wire
+
+abbrev pub Route : Pieces → Outcome → Type 0
+Route (_, none) o = o ≡ Invalid
+Route (h, some wire) o = Dispatch (header h) wire o
+
+abbrev pub Correct : Bytes → Outcome → Type 0
+Correct input = Route (split 10 input)
+
+-- ---- Executable encoding
+
+abbrev pub encode : Outcome → ℕ × Option Bytes
+encode (Packet p) = (0, some p)
+encode Invalid = (2, none)
+encode Missing = (3, none)
+encode Limited = (4, none)
+encode Unavailable = (5, none)
+
+abbrev pub code : Outcome → ℕ
+code (Packet _) = 0
+code Invalid = 2
+code Missing = 3
+code Limited = 4
+code Unavailable = 5
+
+abbrev pub output : Outcome → Bytes
+output (Packet p) = p
+output Invalid = []
+output Missing = []
+output Limited = []
+output Unavailable = []
+
+-- The independent exit table is written out explicitly.
+
+unfoldable pub Denied : Bytes → ℕ → Type 0
+Denied input status =
+    ((status ≡ 2) × Correct input Invalid)
+    ⊎ (((status ≡ 3) × Correct input Missing)
+    ⊎ (((status ≡ 4) × Correct input Limited)
+    ⊎ ((status ≡ 5) × Correct input Unavailable)))
+
+abbrev pub Selected : Bytes → ℕ → Option Bytes → Type 0
+Selected input status none = Denied input status
+Selected input status (some p) =
+    (status ≡ 0) × Correct input (Packet p)
+
+abbrev pub Exit : ℕ → Bytes → Bytes → Type 0
+Exit status input out =
+    ((status ≡ 0) × Correct input (Packet out))
+    ⊎ ((out ≡ []) × Denied input status)
+
+-- A convenient form for external theorems.
+
+abbrev pub Table :
+    (Outcome → Type 0) → ℕ → Bytes → Type 0
+Table relation status out =
+    (o : Outcome)
+    × relation o
+    × (status ≡ code o)
+    × (out ≡ output o)

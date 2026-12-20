@@ -1,0 +1,90 @@
+// SPDX-License-Identifier: Apache-2.0
+//
+// The decreasing field budget follows the pinned HTTPS
+// response/src/head.rt. The collected values retain multiplicity.
+
+use crate::scan;
+
+ghost { from Prim.Native.Nat use suc };
+
+#[total]
+fn add(
+    name: &[u8],
+    value: &[u8],
+    prior: Vec<Vec<u8>>,
+) -> Vec<Vec<u8>>
+    ensures {
+        result ≡ specs.add name.now value.now prior
+    }
+{
+    let mut out = prior;
+    if scan::same_name(name, b"x-ratelimit-remaining") {
+        out.push(scan::trim(value).to_vec());
+    }
+    out
+}
+
+#[total]
+fn finish(
+    rest: &[u8],
+    prior: Vec<Vec<u8>>,
+) -> Option<Vec<Vec<u8>>>
+    ensures { result ≡ specs.collect 0 rest.now prior }
+{
+    if scan::empty(rest) {
+        Some(prior)
+    } else {
+        None
+    }
+}
+
+/// One field slot followed by extra further slots.
+#[total]
+fn more(
+    extra: usize,
+    rest: &[u8],
+    prior: Vec<Vec<u8>>,
+) -> Option<Vec<Vec<u8>>>
+    ensures {
+        result ≡ specs.collect (suc extra) rest.now prior
+    }
+{
+    if scan::empty(rest) {
+        return Some(prior);
+    }
+
+    let (row, later) = scan::line(rest)?;
+    let (name, value) = scan::cut(row, b':')?;
+    let next = add(name, value, prior);
+
+    if extra == 0 {
+        finish(later, next)
+    } else {
+        more(extra - 1, later, next)
+    }
+}
+
+#[total]
+fn single(items: &[Vec<u8>]) -> bool
+    ensures { result ≡ specs.single items.now }
+{
+    let Some((first, rest)) = items.split_first() else {
+        return false;
+    };
+
+    if !rest.is_empty() {
+        return false;
+    }
+
+    scan::same(first.as_slice(), b"0")
+}
+
+#[total]
+pub fn exhausted(headers: &[u8]) -> bool
+    ensures { result ≡ specs.exhausted headers.now }
+{
+    match more(99, headers, Vec::new()) {
+        Some(items) => single(items.as_slice()),
+        None => false,
+    }
+}
